@@ -1,0 +1,14 @@
+{
+  "name": "filemindai",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+  "keep_vars": true,
+  "ai": { "binding": "AI" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "filemindai_db",
+      "database_id": "0a3cad16-cb3b-42ba-8f0d-922e52d2f559"
+    }
+  ]
+}
