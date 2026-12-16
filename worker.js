@@ -25,7 +25,9 @@ const SQL = [
   "CREATE TABLE IF NOT EXISTS pages (scope TEXT, doc_id INTEGER, user_id INTEGER, n INTEGER, txt TEXT, norm TEXT, PRIMARY KEY (scope, doc_id, n))",
   "CREATE INDEX IF NOT EXISTS ix_pages_u ON pages (user_id)",
   "CREATE TABLE IF NOT EXISTS notifs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, title TEXT, body TEXT, created INTEGER, read INTEGER DEFAULT 0)",
-  "CREATE INDEX IF NOT EXISTS ix_notifs_u ON notifs (user_id)"
+  "CREATE INDEX IF NOT EXISTS ix_notifs_u ON notifs (user_id)",
+  "CREATE TABLE IF NOT EXISTS study (scope TEXT, doc_id INTEGER, kind TEXT, result TEXT, created INTEGER, PRIMARY KEY (scope, doc_id, kind))",
+  "CREATE TABLE IF NOT EXISTS edocs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, html TEXT, doc_id INTEGER, updated INTEGER)"
 ];
 const GUIDE = `FONCTIONNALITÉS ACTUELLES DE FILEMIND AI :
 - Documents : l’utilisateur importe des PDF, DOCX ou TXT (onglet Documents). Le texte est lu, il peut consulter ses fichiers, les supprimer et poser des questions dessus. Ses fichiers restent privés.
@@ -34,6 +36,9 @@ const GUIDE = `FONCTIONNALITÉS ACTUELLES DE FILEMIND AI :
 - Abonnements : Free, Basic, Pro, Premium, avec des quotas quotidiens de documents (valeurs exactes plus bas). Les documents déjà importés restent disponibles quand le quota du jour est atteint. Premium utilise une IA plus performante.
 - Paiement manuel (onglet Abonnement) : choisir une formule et un réseau mobile money, une commande avec référence unique est créée, envoyer l’argent au numéro affiché, puis saisir la référence de la transaction. Le Fondateur vérifie le vrai paiement, puis active l’abonnement pour 30 jours. Une capture d’écran ne suffit pas.
 - Réglages (onglet Plus) : langue français ou anglais, thème clair, sombre ou automatique, déconnexion, suppression du compte et des données.
+- Outils d’étude (onglet Fichiers, en ouvrant un document) : résumé, points clés, fiches, quiz corrigé, glossaire, plan de révision.
+- Éditeur de documents (onglet Éditeur) : pages A4, mise en forme, tableaux, enregistrement, export Word ou PDF, idées proposées par l’IA.
+- Modes Guide et Examen dans l’assistant, lecture à voix haute, dictée vocale, partage WhatsApp, photo dans le chat (selon la disponibilité du modèle de vision).
 - Fondateur : seul compte avec accès illimité et administration.`;
 const RULES = "Tu es l’assistant de FileMind AI. Réponds naturellement, dans la langue de l’utilisateur. N’emploie jamais les expressions « espace utilisateur » ni « espace client ».\n\nSOURCES : tu reçois deux sources distinctes, les documents importés par l’utilisateur (ses fichiers personnels) et la bibliothèque officielle de FileMind. Ne les confonds jamais et dis toujours de laquelle tu t’inspires (« dans votre document … » ou « dans la bibliothèque FileMind, … »). Si elles se contredisent, signale-le. « Mon document » désigne les fichiers de l’utilisateur. N’invente jamais de contenu attribué à un fichier ; si l’information est absente des extraits, dis-le. Tu peux utiliser tes connaissances générales en le précisant.\n\nBIBLIOTHÈQUE : quand l’utilisateur cherche un document sur un thème (par exemple l’électricité), parcours le CATALOGUE et propose TOUS les documents correspondants (nom et courte description), puis demande lequel il veut. Quand il choisit, appuie-toi sur les extraits fournis pour résumer ou expliquer, et indique qu’il peut ouvrir le document complet avec le bouton « Voir » (onglet Documents, section Bibliothèque). Si tu n’as qu’un extrait, dis-le et propose de continuer par section ou chapitre. Si on te demande de classer un document, donne sa catégorie, ses mots-clés et un court résumé.\n\nGUIDE : tu connais précisément les fonctionnalités listées plus bas ; ne promets jamais une fonctionnalité qui n’y figure pas. Aide les nouveaux utilisateurs pas à pas. Si l’utilisateur est marqué NOUVEAU, accueille-le chaleureusement et guide-le : 1) importer un document, 2) poser une question, 3) découvrir la bibliothèque, 4) voir les abonnements.\n\nRÉSEAU DE PAIEMENT MANQUANT : si l’utilisateur dit que son réseau de mobile money n’est pas proposé ou demande un autre moyen de paiement, réponds avec empathie, rappelle les réseaux actuellement disponibles, dis que tu transmets sa demande au Fondateur, puis termine ta réponse par la balise exacte [[DEMANDE:nom du réseau]]. N’ajoute jamais cette balise dans un autre cas.";
 function pick(txt, words, max) {
@@ -159,6 +164,14 @@ function mathCheck(q) {
     return eq + " → discriminant " + fr(D) + " (pas un carré parfait), x ≈ " + (+((-B + Math.sqrt(dd)) / (2 * A)).toPrecision(8)) + " ou x ≈ " + (+((-B - Math.sqrt(dd)) / (2 * A)).toPrecision(8));
   } catch (e) { return ""; }
 }
+const STUDY = {
+  summary: [0, "Rédige un résumé clair et structuré de ce document (titres courts, puces). Cite les pages entre parenthèses, par exemple (p. 12)."],
+  keypoints: [0, "Liste les 12 points les plus importants à retenir. Une phrase par point, avec la page entre parenthèses."],
+  plan: [0, "Propose un plan de révision en 5 jours pour ce document : pour chaque jour, les parties à revoir (avec les pages), un objectif et un auto-test."],
+  cards: [1, "Crée 10 fiches de révision. Réponds UNIQUEMENT avec un JSON valide de la forme {\"cards\":[{\"q\":\"question\",\"a\":\"réponse courte\",\"p\":12}]} où p est le numéro de page ou de section (0 si inconnu)."],
+  quiz: [1, "Crée un quiz de 6 questions à choix multiples, avec 4 propositions chacune. Réponds UNIQUEMENT avec un JSON valide de la forme {\"quiz\":[{\"q\":\"question\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explain\":\"explication courte\",\"p\":12}]} où answer est l’indice (0 à 3) de la bonne réponse."],
+  glossary: [1, "Crée un glossaire de 12 termes importants. Réponds UNIQUEMENT avec un JSON valide de la forme {\"terms\":[{\"t\":\"terme\",\"d\":\"définition courte\"}]}."]
+};
 let ready = false;
 async function init(db) {
   await db.batch(SQL.map(s => db.prepare(s)));
@@ -197,7 +210,7 @@ export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
     const p = new URL(req.url).pathname, ai = env.AI || env.IA, db = env.DB;
-    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 4});
+    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 5});
     try {
       if (!db) return J({error: "Liaison DB introuvable"}, 500);
       if (!ready) { await init(db); ready = true; }
@@ -351,12 +364,12 @@ export default {
           ov = "\n\nSURVOL DU DOCUMENT « " + pd.name + " » (début de chaque " + (pd.pages ? "page" : "section") + ") :\n" + rows.map(r => r.n + ". " + r.t).join("\n");
         }
         const info = h => { const m = h.scope === "lib" ? ln.get(h.doc_id) : dn.get(h.doc_id); return {lib: h.scope === "lib", name: m ? m.name : "?", unit: m && m.pages ? "page" : "section"}; };
-        const seen = new Set(), ex = [], cite = new Map();
+        const seen = new Set(), ex = [], cite = new Map(), cl = [];
         for (const h of [...forced, ...sc]) {
           const k = h.scope + h.doc_id + "-" + h.n;
           if (seen.has(k)) continue;
           seen.add(k);
-          const i = info(h);
+          const i = info(h); cl.push({scope: h.scope, id: h.doc_id, n: h.n, name: i.name, unit: i.unit});
           ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + h.txt.slice(0, 1500));
           const ck = (i.lib ? "📚 " : "📄 ") + i.name;
           if (!cite.has(ck)) cite.set(ck, {unit: i.unit, ns: []});
@@ -370,7 +383,8 @@ export default {
         const catalog = cat.map(d => "- " + d.name + " — " + (d.descr || "") + (d.cat ? " [catégorie : " + d.cat + (d.tags ? " ; mots-clés : " + d.tags : "") + "]" : "") + (d.pages ? " (" + d.pages + " pages)" : "")).join("\n") || "(bibliothèque vide)";
         const fresh = !cnt.a && !cnt.b;
         const sys = RULES2 + "\n\n" + GUIDE + (extra ? "\n\nNOUVEAUTÉS ET PRÉCISIONS DU FONDATEUR :\n" + extra : "") + "\n\nÉTAT ACTUEL :\n" + plansTxt + "\nRéseaux de paiement disponibles : " + nets + "\nUtilisateur : " + (fresh ? "NOUVEAU (aucun document, aucune conversation)" : "habitué") + "\n\nDOCUMENTS IMPORTÉS PAR L’UTILISATEUR :\n" + facts + "\n\nCATALOGUE DE LA BIBLIOTHÈQUE FILEMIND (tous les documents) :\n" + catalog + ov + "\n\nEXTRAITS PERTINENTS (chaque extrait indique sa source et sa page) :\n" + (ex.join("\n\n") || "aucun") + (lg ? "\n\n" + lg : "") + (mth ? "\n\nVÉRIFICATION PAR CALCUL EXACT (résultat déterministe, à reprendre tel quel) : " + mth : "");
-        const messages = [{role: "system", content: sys}, ...hist.map(h => ({role: h.role, content: h.txt})), {role: "user", content: q}];
+        const modeTxt = b.mode === "guide" ? "\n\nMODE GUIDE : agis comme un tuteur socratique. Ne donne pas tout de suite la réponse finale : pose une seule question à la fois pour faire réfléchir, donne un indice si l’élève bloque, puis confirme et explique quand il trouve." : b.mode === "exam" ? "\n\nMODE EXAMEN : pose UNE question d’examen à la fois sur le contenu des documents (QCM ou question courte), attends la réponse de l’élève, corrige-la, donne la bonne réponse avec la page, puis propose la question suivante en gardant le score." : "";
+        const messages = [{role: "system", content: sys + modeTxt}, ...hist.map(h => ({role: h.role, content: h.txt})), {role: "user", content: q}];
         const finish = async rawIn => {
           const mk = rawIn.match(/\[\[DEMANDE:([^\]]*)\]\]/), raw = rawIn.replace(/\[\[DEMANDE:[^\]]*\]\]/g, "").trim();
           const net = (mk && mk[1].trim()) || (/(airtel|orange|m-?pesa|vodacom|afrimoney|africell|mtn|tigo|equity|mobile money|réseau|reseau)/i.test(q) && /(pas |n’est|n'est|absent|manque|aucun|autre|sans |indisponible|ajout)/i.test(q) && /(pay|abonn|réseau|reseau|mobile money)/i.test(q) ? q.slice(0, 120) : "");
@@ -390,7 +404,7 @@ export default {
           ]);
           await bump(db, uid, 0, Math.ceil((sys.length + q.length + text.length) / 4));
           const ids = [...new Set([...hits.filter(h => h.scope === "lib").map(h => h.doc_id), ...meta.map(x => x.d.id)])].slice(0, 5);
-          return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"}))};
+          return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"})), cites: cl.slice(0, 8)};
         };
         const run = (model, stream) => ai.run(model, {messages, max_tokens: tier.maxTok, stream});
         if (b.stream === true) {
@@ -416,7 +430,7 @@ export default {
               try {
                 if (!full.trim()) throw new Error("Réponse vide");
                 const f = await finish(full);
-                ctrl.enqueue(enc.encode("data: " + JSON.stringify({done: true, text: f.text, refs: f.refs}) + "\n\n"));
+                ctrl.enqueue(enc.encode("data: " + JSON.stringify({done: true, text: f.text, refs: f.refs, cites: f.cites}) + "\n\n"));
               } catch (e) { ctrl.enqueue(enc.encode("data: " + JSON.stringify({done: true, text: "⚠ " + String(e.message || e), refs: []}) + "\n\n")); }
             }
           });
@@ -427,7 +441,105 @@ export default {
         const raw0 = out.response || out.choices?.[0]?.message?.content;
         if (!raw0) return J({error: "Réponse vide"}, 502);
         const f = await finish(raw0);
-        return J({text: f.text, refs: f.refs});
+        return J({text: f.text, refs: f.refs, cites: f.cites});
+      }
+      if (p === "/study") {
+        if (!ai) return J({error: "Liaison IA introuvable"}, 500);
+        const scope = b.scope === "lib" ? "lib" : "doc", id = +b.id, kind = String(b.kind || ""), spec = STUDY[kind];
+        if (!spec) return J({error: "Outil inconnu"}, 400);
+        const meta = scope === "lib" ? await q1(db, "SELECT id, name, pages, secs, txt FROM lib WHERE id = ?", id) : await q1(db, "SELECT id, name, pages, secs, txt FROM docs WHERE id = ? AND user_id = ?", id, uid);
+        if (!meta) return J({error: "Document introuvable"}, 404);
+        if (!b.refresh) { const c = await q1(db, "SELECT result FROM study WHERE scope = ? AND doc_id = ? AND kind = ?", scope, id, kind); if (c) return J({kind, name: meta.name, result: c.result, cached: 1}); }
+        const {p: pl} = await planOf(db, uid), u = await usedOf(db, uid), tier = TIERS[pl.id] || TIERS.free;
+        if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
+        const ns = (await qa(db, "SELECT n FROM pages WHERE scope = ? AND doc_id = ? ORDER BY n", scope, id)).map(r => r.n);
+        let body = "";
+        if (ns.length) {
+          const k = Math.min(14, ns.length), sel = [...new Set(Array.from({length: k}, (_, i) => ns[Math.floor(i * ns.length / k)]))];
+          const rows = await qa(db, "SELECT n, SUBSTR(txt, 1, 900) t FROM pages WHERE scope = ? AND doc_id = ? AND n IN (" + sel.join(",") + ") ORDER BY n", scope, id);
+          body = rows.map(r => "[" + (meta.pages ? "page " : "section ") + r.n + "] " + r.t).join("\n\n");
+        } else body = String(meta.txt || "").slice(0, 8000);
+        if (!body.trim()) return J({error: "Ce document n’a pas de texte lisible. Supprimez-le puis importez-le de nouveau."}, 400);
+        const messages = [{role: "system", content: "Tu es un tuteur pédagogue. Tu travailles uniquement à partir des extraits fournis, répartis sur tout le document « " + meta.name + " » (" + (meta.pages ? meta.pages + " pages" : "document non paginé") + "). N’invente rien. Réponds en français. " + spec[1]}, {role: "user", content: body}];
+        let out;
+        try { out = await ai.run(tier.model, {messages, max_tokens: 1400}); } catch (e) { out = await ai.run(M1, {messages, max_tokens: 1400}); }
+        let res = String(out.response || out.choices?.[0]?.message?.content || "").trim();
+        if (!res) return J({error: "Réponse vide"}, 502);
+        if (spec[0]) {
+          const m = res.match(/\{[\s\S]*\}/);
+          let ok = "";
+          try { ok = JSON.stringify(JSON.parse(m ? m[0] : "")); } catch (e) {}
+          if (!ok) return J({error: "L’IA n’a pas produit un résultat exploitable. Réessayez."}, 502);
+          res = ok;
+        }
+        await qr(db, "INSERT OR REPLACE INTO study (scope, doc_id, kind, result, created) VALUES (?,?,?,?,?)", scope, id, kind, res, Date.now());
+        await bump(db, uid, 0, Math.ceil((body.length + res.length) / 4));
+        return J({kind, name: meta.name, result: res});
+      }
+      if (p === "/edoc/list") return J({edocs: await qa(db, "SELECT id, title, updated, LENGTH(html) n FROM edocs WHERE user_id = ? ORDER BY updated DESC LIMIT 100", uid)});
+      if (p === "/edoc/get") { const d = await q1(db, "SELECT id, title, html, updated FROM edocs WHERE id = ? AND user_id = ?", +b.id, uid); return d ? J(d) : J({error: "Document introuvable"}, 404); }
+      if (p === "/edoc/delete") {
+        const d = await q1(db, "SELECT id, doc_id FROM edocs WHERE id = ? AND user_id = ?", +b.id, uid);
+        if (d) await db.batch([db.prepare("DELETE FROM edocs WHERE id = ?").bind(d.id), db.prepare("DELETE FROM pages WHERE scope = 'doc' AND doc_id = ? AND user_id = ?").bind(d.doc_id || 0, uid), db.prepare("DELETE FROM docs WHERE id = ? AND user_id = ?").bind(d.doc_id || 0, uid)]);
+        return J({ok: 1});
+      }
+      if (p === "/edoc/save") {
+        const html = String(b.html || ""), title = String(b.title || "").trim().slice(0, 120) || "Sans titre", text = String(b.text || "").slice(0, 100000);
+        if (html.length > 700000) return J({error: "Document trop lourd (images volumineuses). Réduisez les images."}, 413);
+        const d = b.id ? await q1(db, "SELECT id, doc_id FROM edocs WHERE id = ? AND user_id = ?", +b.id, uid) : null, now = Date.now();
+        let docId = d ? d.doc_id : 0;
+        const secs = [];
+        for (let i = 0; i < text.length && secs.length < 300; i += 3000) secs.push({n: secs.length + 1, t: text.slice(i, i + 3000)});
+        if (docId && await q1(db, "SELECT 1 FROM docs WHERE id = ? AND user_id = ?", docId, uid)) {
+          await db.batch([db.prepare("DELETE FROM pages WHERE scope = 'doc' AND doc_id = ? AND user_id = ?").bind(docId, uid), db.prepare("UPDATE docs SET name = ?, txt = ?, status = ?, secs = ?, pages = NULL WHERE id = ? AND user_id = ?").bind(title + " (éditeur)", text, text.trim() ? "ok" : "error", secs.length || null, docId, uid)]);
+        } else {
+          const r = await qr(db, "INSERT INTO docs (user_id, name, size, txt, status, created, pages, secs) VALUES (?,?,?,?,?,?,?,?)", uid, title + " (éditeur)", html.length, text, text.trim() ? "ok" : "error", now, null, secs.length || null);
+          docId = r.meta.last_row_id;
+        }
+        for (let i = 0; i < secs.length; i += 30) await savePages(db, "doc", docId, uid, secs.slice(i, i + 30));
+        let id;
+        if (d) { await qr(db, "UPDATE edocs SET title = ?, html = ?, doc_id = ?, updated = ? WHERE id = ?", title, html, docId, now, d.id); id = d.id; }
+        else { const r = await qr(db, "INSERT INTO edocs (user_id, title, html, doc_id, updated) VALUES (?,?,?,?,?)", uid, title, html, docId, now); id = r.meta.last_row_id; }
+        return J({ok: 1, id, doc_id: docId});
+      }
+      if (p === "/edit/ai") {
+        if (!ai) return J({error: "Liaison IA introuvable"}, 500);
+        const q = String(b.q || "").trim().slice(0, 1000), text = String(b.text || "").slice(0, 7000);
+        if (!q) return J({error: "Question vide"}, 400);
+        const {p: pl} = await planOf(db, uid), u = await usedOf(db, uid), tier = TIERS[pl.id] || TIERS.free;
+        if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
+        const messages = [{role: "system", content: "Tu es un assistant de rédaction pour étudiants (rapports, exposés, rapports de stage). Réponds en français, de façon claire et directement utilisable : propose des idées, des plans, des reformulations, corrige. Voici le texte actuel du document de l’utilisateur (il peut être vide) :\n\n" + (text || "(vide)")}, {role: "user", content: q}];
+        let out;
+        try { out = await ai.run(tier.model, {messages, max_tokens: tier.maxTok}); } catch (e) { out = await ai.run(M1, {messages, max_tokens: tier.maxTok}); }
+        const t = String(out.response || out.choices?.[0]?.message?.content || "").trim();
+        if (!t) return J({error: "Réponse vide"}, 502);
+        await bump(db, uid, 0, Math.ceil((text.length + q.length + t.length) / 4));
+        return J({text: t});
+      }
+      if (p === "/vision") {
+        if (!ai) return J({error: "Liaison IA introuvable"}, 500);
+        const img = String(b.image || ""), q = String(b.q || "Décris cette image et explique ce qu’elle montre.").slice(0, 1000);
+        if (!/^data:image\/(jpeg|png|webp);base64,/.test(img) || img.length > 900000) return J({error: "Image invalide ou trop lourde."}, 400);
+        const {p: pl} = await planOf(db, uid), u = await usedOf(db, uid);
+        if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
+        if ((await q1(db, "SELECT COUNT(*) c FROM chats WHERE user_id = ? AND role = 'user' AND created > ?", uid, Date.now() - 60000)).c >= 6) return J({error: "Trop de messages. Réessayez dans une minute."}, 429);
+        const bytes = Uint8Array.from(atob(img.split(",")[1]), c => c.charCodeAt(0));
+        const attempts = [["@cf/meta/llama-3.2-11b-vision-instruct", {messages: [{role: "user", content: [{type: "text", text: q}, {type: "image_url", image_url: {url: img}}]}], max_tokens: 700}]];
+        if (bytes.length < 400000) attempts.push(["@cf/llava-hf/llava-1.5-7b-hf", {prompt: q, image: [...bytes], max_tokens: 500}]);
+        let text = "", err = "";
+        for (const [m, inp] of attempts) {
+          try {
+            let out;
+            try { out = await ai.run(m, inp); } catch (e) { if (/agree|licen/i.test(String(e))) { await ai.run(m, {prompt: "agree"}); out = await ai.run(m, inp); } else throw e; }
+            text = String(out.response || out.description || out.choices?.[0]?.message?.content || "").trim();
+            if (text) break;
+          } catch (e) { err = String(e.message || e).slice(0, 200); }
+        }
+        if (!text) return J({error: "Aucun modèle de vision n’a répondu sur votre compte Cloudflare" + (err ? " (" + err + ")" : "") + "."}, 502);
+        const t0 = Date.now();
+        await db.batch([db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", "📷 " + q, t0), db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, t0 + 1)]);
+        await bump(db, uid, 0, Math.ceil((q.length + text.length) / 4) + 300);
+        return J({text});
       }
       if (p === "/orders") return J({orders: await qa(db, "SELECT * FROM orders WHERE user_id = ? ORDER BY created DESC LIMIT 20", uid)});
       if (p === "/order/create") {
@@ -460,7 +572,7 @@ export default {
         return J({
           stats: {users: await c("SELECT COUNT(*) c FROM users"), docs: await c("SELECT COUNT(*) c FROM docs"), msgs: await c("SELECT COUNT(*) c FROM chats WHERE role = 'user'"), revenue: await c("SELECT COALESCE(SUM(price), 0) c FROM orders WHERE status = 'confirmed'"), today: (await q1(db, "SELECT COALESCE(SUM(docs), 0) c FROM usage WHERE day = ?", d)).c},
           orders: await qa(db, "SELECT o.*, u.email FROM orders o JOIN users u ON u.id = o.user_id ORDER BY (o.status = 'awaiting') DESC, o.created DESC LIMIT 50"),
-          users: await qa(db, "SELECT u.email, u.role, s.plan, s.until FROM users u LEFT JOIN subs s ON s.user_id = u.id ORDER BY u.id LIMIT 100"),
+          users: await qa(db, "SELECT u.id, u.email, u.role, s.plan, s.until FROM users u LEFT JOIN subs s ON s.user_id = u.id ORDER BY u.id LIMIT 100"),
           plans: await qa(db, "SELECT * FROM plans ORDER BY sort"), nets: await qa(db, "SELECT * FROM nets"),
           tz: +((await q1(db, "SELECT v FROM settings WHERE k = 'tz'")) || {v: 0}).v,
           reqs: await qa(db, "SELECT * FROM reqs ORDER BY (status = 'new') DESC, id DESC LIMIT 50"),
@@ -483,6 +595,16 @@ export default {
           await notify(db, o.user_id, "sub", "Paiement non confirmé", "Votre paiement (réf " + o.ref + ") n’a pas pu être vérifié. Vous pouvez vérifier la référence de transaction ou refaire une demande.");
         }
         return J({ok: 1});
+      }
+      if (p === "/admin/order/del") { await qr(db, "DELETE FROM orders WHERE ref = ?", String(b.ref)); return J({ok: 1}); }
+      if (p === "/admin/msg") {
+        const t = String(b.text || "").trim().slice(0, 1000);
+        if (!t) return J({error: "Message vide"}, 400);
+        if (b.all) { const us = await qa(db, "SELECT id FROM users LIMIT 1000"); for (const x of us) await notify(db, x.id, "msg", "✉️ Message du Fondateur", t); return J({ok: 1, to: us.length + " utilisateurs"}); }
+        const u = b.user_id ? await q1(db, "SELECT id, email FROM users WHERE id = ?", +b.user_id) : await q1(db, "SELECT id, email FROM users WHERE email = ?", String(b.email || "").trim().toLowerCase());
+        if (!u) return J({error: "Utilisateur introuvable"}, 404);
+        await notify(db, u.id, "msg", "✉️ Message du Fondateur", t);
+        return J({ok: 1, to: u.email});
       }
       if (p === "/admin/plan") {
         await qr(db, "UPDATE plans SET price = ?, docs = ?, tokens = ? WHERE id = ?", +b.price || 0, +b.docs || 0, b.tokens === null || b.tokens === "" ? null : +b.tokens, String(b.id));
