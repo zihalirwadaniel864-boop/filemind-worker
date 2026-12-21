@@ -210,7 +210,7 @@ export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
     const p = new URL(req.url).pathname, ai = env.AI || env.IA, db = env.DB;
-    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 6});
+    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 7});
     try {
       if (!db) return J({error: "Liaison DB introuvable"}, 500);
       if (!ready) { await init(db); ready = true; }
@@ -374,7 +374,7 @@ export default {
           seen.add(k);
           const i = info(h); cl.push({scope: h.scope, id: h.doc_id, n: h.n, name: i.name, unit: i.unit});
           ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + h.txt.slice(0, 1500));
-          const ck = (i.lib ? "📚 " : "📄 ") + i.name;
+          const ck = (i.lib ? "Bibliothèque · " : "Document · ") + i.name;
           if (!cite.has(ck)) cite.set(ck, {unit: i.unit, ns: []});
           cite.get(ck).ns.push(h.n);
         }
@@ -395,12 +395,12 @@ export default {
           if (net) {
             if (!(await q1(db, "SELECT 1 FROM reqs WHERE user_id = ? AND kind = 'network' AND created > ?", uid, now - 864e5))) {
               await qr(db, "INSERT INTO reqs (user_id, email, kind, txt, status, created) VALUES (?,?,?,?,?,?)", uid, me.email, "network", net + " — « " + q.slice(0, 300) + " »", "new", now);
-              await notifyFounders(db, env, ctx, "📨 Réseau de paiement demandé", me.email + " : " + net);
+              await notifyFounders(db, env, ctx, "Réseau de paiement demandé", me.email + " : " + net);
             }
-            note = "\n\n📨 Votre demande a été transmise au Fondateur.";
+            note = "\n\nVotre demande a été transmise au Fondateur.";
           }
           const src = !wantSrc ? "" : [...cite].map(([k, v]) => { const ns = [...new Set(v.ns)].sort((a, b) => a - b); return k + " (" + v.unit + (ns.length > 1 ? "s " : " ") + ns.join(", ") + ")"; }).join("\n");
-          const text = raw + note + (mth ? "\n\n🧮 Calcul exact vérifié : " + mth : "") + (src ? "\n\n— Sources consultées —\n" + src : "");
+          const text = raw + note + (mth ? "\n\nCalcul exact vérifié : " + mth : "") + (src ? "\n\n— Sources consultées —\n" + src : "");
           await db.batch([
             db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", q, now),
             db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, now + 1)
@@ -434,7 +434,7 @@ export default {
                 if (!full.trim()) throw new Error("Réponse vide");
                 const f = await finish(full);
                 ctrl.enqueue(enc.encode("data: " + JSON.stringify({done: true, text: f.text, refs: f.refs, cites: f.cites}) + "\n\n"));
-              } catch (e) { ctrl.enqueue(enc.encode("data: " + JSON.stringify({done: true, text: "⚠ " + String(e.message || e), refs: []}) + "\n\n")); }
+              } catch (e) { ctrl.enqueue(enc.encode("data: " + JSON.stringify({done: true, text: "Erreur : " + String(e.message || e), refs: []}) + "\n\n")); }
             }
           });
           return new Response(st.pipeThrough(ts), {headers: {...H, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}});
@@ -540,7 +540,7 @@ export default {
         }
         if (!text) return J({error: "Aucun modèle de vision n’a répondu sur votre compte Cloudflare" + (err ? " (" + err + ")" : "") + "."}, 502);
         const t0 = Date.now();
-        await db.batch([db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", "📷 " + q, t0), db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, t0 + 1)]);
+        await db.batch([db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", "Photo : " + q, t0), db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, t0 + 1)]);
         await bump(db, uid, 0, Math.ceil((q.length + text.length) / 4) + 300);
         return J({text});
       }
@@ -551,7 +551,7 @@ export default {
         if ((await q1(db, "SELECT COUNT(*) c FROM orders WHERE user_id = ? AND status IN ('pending','awaiting')", uid)).c >= 5) return J({error: "Trop de commandes en attente"}, 429);
         const ref = "FM-" + crypto.randomUUID().slice(0, 8).toUpperCase();
         await qr(db, "INSERT INTO orders (ref, user_id, plan, price, net, number, holder, info, tx, status, created) VALUES (?,?,?,?,?,?,?,?,?,?,?)", ref, uid, pl.id, pl.price, n.name, n.number, n.holder, n.info, "", "pending", Date.now());
-        await notifyFounders(db, env, ctx, "🆕 Nouvelle demande d’abonnement", me.email + " · " + pl.name + " · " + pl.price + " $ · " + n.name + " · réf " + ref);
+        await notifyFounders(db, env, ctx, "Nouvelle demande d’abonnement", me.email + " · " + pl.name + " · " + pl.price + " $ · " + n.name + " · réf " + ref);
         return J({order: await q1(db, "SELECT * FROM orders WHERE ref = ?", ref)});
       }
       if (p === "/order/submit") {
@@ -560,7 +560,7 @@ export default {
         const r = await qr(db, "UPDATE orders SET tx = ?, status = 'awaiting' WHERE ref = ? AND user_id = ? AND status = 'pending'", tx, String(b.ref), uid);
         if (!r.meta.changes) return J({error: "Commande introuvable ou déjà soumise"}, 404);
         const od = await q1(db, "SELECT * FROM orders WHERE ref = ?", String(b.ref));
-        await notifyFounders(db, env, ctx, "💰 Paiement déclaré à vérifier", me.email + " · " + od.plan + " · " + od.price + " $ · " + od.net + " · réf " + od.ref + " · transaction : " + tx + " (à vérifier sur votre relevé)");
+        await notifyFounders(db, env, ctx, "Paiement déclaré à vérifier", me.email + " · " + od.plan + " · " + od.price + " $ · " + od.net + " · réf " + od.ref + " · transaction : " + tx + " (à vérifier sur votre relevé)");
         return J({ok: 1});
       }
       if (p === "/account/delete") {
@@ -592,7 +592,7 @@ export default {
             db.prepare("UPDATE orders SET status = 'confirmed', decided = ? WHERE ref = ?").bind(now, o.ref),
             db.prepare("INSERT INTO subs (user_id, plan, until) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET plan = ?, until = ?").bind(o.user_id, o.plan, until, o.plan, until)
           ]);
-          await notify(db, o.user_id, "sub", "Abonnement " + pn.name + " activé ✅", "Votre paiement a été vérifié (réf " + o.ref + "). Formule " + pn.name + " activée le " + dt(now) + ", valable jusqu’au " + dt(until) + ". Nouvelles limites : " + pn.docs + " documents/jour" + (pn.tokens ? ", " + pn.tokens + " tokens/jour" : ", sans plafond quotidien de tokens affiché") + (o.plan === "premium" ? ". Vous bénéficiez de l’IA la plus performante." : "."));
+          await notify(db, o.user_id, "sub", "Abonnement " + pn.name + " activé", "Votre paiement a été vérifié (réf " + o.ref + "). Formule " + pn.name + " activée le " + dt(now) + ", valable jusqu’au " + dt(until) + ". Nouvelles limites : " + pn.docs + " documents/jour" + (pn.tokens ? ", " + pn.tokens + " tokens/jour" : ", sans plafond quotidien de tokens affiché") + (o.plan === "premium" ? ". Vous bénéficiez de l’IA la plus performante." : "."));
         } else {
           await qr(db, "UPDATE orders SET status = 'rejected', decided = ? WHERE ref = ?", now, o.ref);
           await notify(db, o.user_id, "sub", "Paiement non confirmé", "Votre paiement (réf " + o.ref + ") n’a pas pu être vérifié. Vous pouvez vérifier la référence de transaction ou refaire une demande.");
@@ -603,10 +603,10 @@ export default {
       if (p === "/admin/msg") {
         const t = String(b.text || "").trim().slice(0, 1000);
         if (!t) return J({error: "Message vide"}, 400);
-        if (b.all) { const us = await qa(db, "SELECT id FROM users LIMIT 1000"); for (const x of us) await notify(db, x.id, "msg", "✉️ Message du Fondateur", t); return J({ok: 1, to: us.length + " utilisateurs"}); }
+        if (b.all) { const us = await qa(db, "SELECT id FROM users LIMIT 1000"); for (const x of us) await notify(db, x.id, "msg", "Message du Fondateur", t); return J({ok: 1, to: us.length + " utilisateurs"}); }
         const u = b.user_id ? await q1(db, "SELECT id, email FROM users WHERE id = ?", +b.user_id) : await q1(db, "SELECT id, email FROM users WHERE email = ?", String(b.email || "").trim().toLowerCase());
         if (!u) return J({error: "Utilisateur introuvable"}, 404);
-        await notify(db, u.id, "msg", "✉️ Message du Fondateur", t);
+        await notify(db, u.id, "msg", "Message du Fondateur", t);
         return J({ok: 1, to: u.email});
       }
       if (p === "/admin/plan") {
