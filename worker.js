@@ -210,7 +210,7 @@ export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
     const p = new URL(req.url).pathname, ai = env.AI || env.IA, db = env.DB;
-    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 5});
+    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 6});
     try {
       if (!db) return J({error: "Liaison DB introuvable"}, 500);
       if (!ready) { await init(db); ready = true; }
