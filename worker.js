@@ -40,7 +40,7 @@ const GUIDE = `FONCTIONNALITÉS ACTUELLES DE FILEMIND AI :
 - Éditeur de documents (onglet Éditeur) : pages A4, mise en forme, tableaux, enregistrement, export Word ou PDF, idées proposées par l’IA.
 - Modes Guide et Examen dans l’assistant, lecture à voix haute, dictée vocale, partage WhatsApp, photo dans le chat (selon la disponibilité du modèle de vision).
 - Fondateur : seul compte avec accès illimité et administration.`;
-const RULES = "Tu es l’assistant de FileMind AI. Réponds naturellement, dans la langue de l’utilisateur. N’emploie jamais les expressions « espace utilisateur » ni « espace client ».\n\nSOURCES : tu reçois deux sources distinctes, les documents importés par l’utilisateur (ses fichiers personnels) et la bibliothèque officielle de FileMind. Ne les confonds jamais et dis toujours de laquelle tu t’inspires (« dans votre document … » ou « dans la bibliothèque FileMind, … »). Si elles se contredisent, signale-le. « Mon document » désigne les fichiers de l’utilisateur. N’invente jamais de contenu attribué à un fichier ; si l’information est absente des extraits, dis-le. Tu peux utiliser tes connaissances générales en le précisant.\n\nBIBLIOTHÈQUE : quand l’utilisateur cherche un document sur un thème (par exemple l’électricité), parcours le CATALOGUE et propose TOUS les documents correspondants (nom et courte description), puis demande lequel il veut. Quand il choisit, appuie-toi sur les extraits fournis pour résumer ou expliquer, et indique qu’il peut ouvrir le document complet avec le bouton « Voir » (onglet Documents, section Bibliothèque). Si tu n’as qu’un extrait, dis-le et propose de continuer par section ou chapitre. Si on te demande de classer un document, donne sa catégorie, ses mots-clés et un court résumé.\n\nGUIDE : tu connais précisément les fonctionnalités listées plus bas ; ne promets jamais une fonctionnalité qui n’y figure pas. Aide les nouveaux utilisateurs pas à pas. Si l’utilisateur est marqué NOUVEAU, accueille-le chaleureusement et guide-le : 1) importer un document, 2) poser une question, 3) découvrir la bibliothèque, 4) voir les abonnements.\n\nRÉSEAU DE PAIEMENT MANQUANT : si l’utilisateur dit que son réseau de mobile money n’est pas proposé ou demande un autre moyen de paiement, réponds avec empathie, rappelle les réseaux actuellement disponibles, dis que tu transmets sa demande au Fondateur, puis termine ta réponse par la balise exacte [[DEMANDE:nom du réseau]]. N’ajoute jamais cette balise dans un autre cas.";
+const RULES = "Tu es l’assistant de FileMind AI. Réponds naturellement, dans la langue de l’utilisateur. N’emploie jamais les expressions « espace utilisateur » ni « espace client ».\n\nSOURCES : tu reçois deux sources distinctes, les documents importés par l’utilisateur (ses fichiers personnels) et la bibliothèque officielle de FileMind. Ne les confonds jamais. Réponds directement et naturellement, sans citer de noms de fichiers, de chemins ni de numéros de pages, sauf si l’utilisateur demande ses sources. Si les deux sources se contredisent ou si c’est utile à la compréhension, précise seulement « votre document » ou « la bibliothèque FileMind ». « Mon document » désigne les fichiers de l’utilisateur. N’invente jamais de contenu ni de référence attribués à un fichier ; n’utilise que les extraits fournis qui répondent vraiment à la question et ignore les autres ; si l’information est absente des extraits, dis-le. Tu peux utiliser tes connaissances générales en le précisant.\n\nBIBLIOTHÈQUE : quand l’utilisateur cherche un document sur un thème (par exemple l’électricité), parcours le CATALOGUE et propose TOUS les documents correspondants (nom et courte description), puis demande lequel il veut. Quand il choisit, appuie-toi sur les extraits fournis pour résumer ou expliquer, et indique qu’il peut ouvrir le document complet avec le bouton « Voir » (onglet Documents, section Bibliothèque). Si tu n’as qu’un extrait, dis-le et propose de continuer par section ou chapitre. Si on te demande de classer un document, donne sa catégorie, ses mots-clés et un court résumé.\n\nGUIDE : tu connais précisément les fonctionnalités listées plus bas ; ne promets jamais une fonctionnalité qui n’y figure pas. Aide les nouveaux utilisateurs pas à pas. Si l’utilisateur est marqué NOUVEAU, accueille-le chaleureusement et guide-le : 1) importer un document, 2) poser une question, 3) découvrir la bibliothèque, 4) voir les abonnements.\n\nRÉSEAU DE PAIEMENT MANQUANT : si l’utilisateur dit que son réseau de mobile money n’est pas proposé ou demande un autre moyen de paiement, réponds avec empathie, rappelle les réseaux actuellement disponibles, dis que tu transmets sa demande au Fondateur, puis termine ta réponse par la balise exacte [[DEMANDE:nom du réseau]]. N’ajoute jamais cette balise dans un autre cas.";
 function pick(txt, words, max) {
   if (txt.length <= max) return txt;
   const ch = [];
@@ -57,7 +57,7 @@ const TIERS = {
   premium: {model: M2, maxTok: 1200, pages: 10, rpm: 20, day: 300},
   founder: {model: M2, maxTok: 1400, pages: 12, rpm: 40, day: 2000}
 };
-const RULES2 = RULES + "\n\nPAGES ET DOCUMENTS : le nombre de pages indiqué pour chaque document est exact. Les extraits fournis sont des passages choisis dans tout le document, pas le document entier : cite toujours le numéro de page ou de section de l’extrait utilisé, et si l’information n’apparaît dans aucun extrait, dis que tu ne l’as pas trouvée et propose de chercher autrement. Ne décris jamais une image, un graphique ou un schéma dont tu n’as pas reçu le contenu.\n\nMATHÉMATIQUES : donne la solution en étapes numérotées, claires, avec les formules écrites en texte simple. Quand une VÉRIFICATION PAR CALCUL EXACT est fournie, reprends exactement ce résultat. Sinon, vérifie ton résultat avant de répondre et dis si tu n’es pas sûr.";
+const RULES2 = RULES + "\n\nPAGES ET DOCUMENTS : le nombre de pages indiqué pour chaque document est exact. Les extraits fournis sont des passages choisis dans tout le document, pas le document entier : ne cite la page ou la section que si l’utilisateur demande ses sources, et si l’information n’apparaît dans aucun extrait, dis que tu ne l’as pas trouvée et propose de chercher autrement. Ne décris jamais une image, un graphique ou un schéma dont tu n’as pas reçu le contenu.\n\nMATHÉMATIQUES : donne la solution en étapes numérotées, claires, avec les formules écrites en texte simple. Quand une VÉRIFICATION PAR CALCUL EXACT est fournie, reprends exactement ce résultat. Sinon, vérifie ton résultat avant de répondre et dis si tu n’es pas sûr.";
 const STOP = new Set("les des une que qui est dans pour par sur avec pas mon ton son ses mes tes nos vos leur plus mais aussi comme cette ces cet donc ainsi quoi dont quel quelle quels quelles fait faire the and for with biblioth bibliotheque explique expliquer parle parler dit dire document documents fichier fichiers page pages cherche chercher donne donner peux peut veux voudrais sais svp merci bonjour salut".split(" "));
 const MC = new Map();
 async function memo(k, ttl, fn) { const h = MC.get(k); if (h && h.e > Date.now()) return h.v; const v = await fn(); MC.set(k, {v, e: Date.now() + ttl}); return v; }
@@ -325,7 +325,7 @@ export default {
         if (c2.c >= tier.day) return J({error: "Limite de protection quotidienne atteinte."}, 429);
         if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
         const nq = norm(q), words = [...new Set(nq.split(/[^a-z0-9]+/).filter(x => x.length > 2 && !STOP.has(x)))].slice(0, 8);
-        const wantLib = /biblioth|librar/.test(nq), overview = /resum|synthese|sommaire|plan du|de quoi (parle|traite)|vue d.ensemble/.test(nq);
+        const wantSrc = /source|reference|d.ou (vient|tires|tiens)|quelle? page|quels? (document|fichier)|justifie|cite[rz]? |where .*(from|find)|which (page|document)/.test(nq), wantLib = /biblioth|librar/.test(nq), overview = /resum|synthese|sommaire|plan du|de quoi (parle|traite)|vue d.ensemble/.test(nq);
         const pm = nq.match(/page\s*(?:n\s*)?(\d{1,4})/), last = /derniere page|last page/.test(nq);
         const kw = words.map(x => "%" + x + "%"), mth = mathCheck(q);
         const [docs, cat, nets, plansTxt, extra, cnt, hist, hits, legacy] = await Promise.all([
@@ -337,7 +337,7 @@ export default {
           q1(db, "SELECT (SELECT COUNT(*) FROM chats WHERE user_id = ?) a, (SELECT COUNT(*) FROM docs WHERE user_id = ?) b", uid, uid),
           qa(db, "SELECT role, txt FROM (SELECT id, role, txt FROM chats WHERE user_id = ? ORDER BY id DESC LIMIT 6) ORDER BY id", uid),
           kw.length ? qa(db, "SELECT scope, doc_id, n, txt, norm FROM pages WHERE ((scope = 'doc' AND user_id = ?) OR scope = 'lib') AND (" + kw.map(() => "norm LIKE ?").join(" OR ") + ") LIMIT 150", uid, ...kw) : [],
-          qa(db, "SELECT name, txt FROM docs WHERE user_id = ? AND status = 'ok' AND secs IS NULL ORDER BY id DESC LIMIT 2", uid)
+          qa(db, "SELECT name, txt FROM docs WHERE user_id = ? AND status = 'ok' AND secs IS NULL AND NOT EXISTS (SELECT 1 FROM pages WHERE scope = 'doc' AND doc_id = docs.id) ORDER BY id DESC LIMIT 5", uid)
         ]);
         const dn = new Map(docs.map(d => [d.id, d])), ln = new Map(cat.map(d => [d.id, d]));
         if (/combien de pages?|nombre de pages?|how many pages/.test(nq)) {
@@ -352,7 +352,10 @@ export default {
             return new Response("data: " + JSON.stringify({t: txt}) + "\n\ndata: " + JSON.stringify({done: true, text: txt, refs: []}) + "\n\n", {headers: {...H, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}});
           }
         }
-        const sc = hits.map(h => ({h, s: words.filter(x => h.norm.includes(x)).length})).sort((a, b) => b.s - a.s).slice(0, tier.pages).map(x => x.h);
+        const kwW = words.filter(x => !GEN.has(x)), scr = hits.map(h => ({h, s: (kwW.length ? kwW : words).filter(x => h.norm.includes(x)).length})), dsum = new Map();
+        for (const x of scr) { const k = x.h.scope + x.h.doc_id; dsum.set(k, (dsum.get(k) || 0) + x.s); }
+        const dtop = Math.max(0, ...dsum.values()), smax = Math.max(0, ...scr.map(x => x.s)), smin = Math.min(2, smax);
+        const sc = scr.filter(x => x.s >= smin && dsum.get(x.h.scope + x.h.doc_id) >= 0.5 * dtop).sort((a, b) => b.s - a.s).slice(0, tier.pages).map(x => x.h);
         const pd = docs.find(d => d.secs || d.pages), forced = [];
         if (pd && (pm || last)) {
           const r = await q1(db, "SELECT scope, doc_id, n, txt FROM pages WHERE scope = 'doc' AND doc_id = ? AND n = ?", pd.id, last ? (pd.pages || pd.secs) : +pm[1]);
@@ -376,8 +379,8 @@ export default {
           cite.get(ck).ns.push(h.n);
         }
         const meta = cat.map(d => ({d, s: words.filter(x => !GEN.has(x) && norm([d.name, d.descr, d.cat, d.tags].join(" ")).includes(x)).length})).filter(x => x.s > 0 || wantLib).sort((a, b) => b.s - a.s);
-        let lg = legacy.map(d => "### [Document de l’utilisateur] " + d.name + "\n" + pick(d.txt, words, 4000)).join("\n\n");
-        const lm = meta.find(x => !x.d.secs);
+        let lg = legacy.filter(d => words.some(w => norm(d.name + " " + String(d.txt).slice(0, 20000)).includes(w))).slice(0, 2).map(d => "### [Document de l’utilisateur] " + d.name + "\n" + pick(d.txt, words, 4000)).join("\n\n");
+        const lm = meta.find(x => !x.d.secs && !x.d.pages && (x.s > 0 || wantLib));
         if (lm) { const r = await q1(db, "SELECT txt FROM lib WHERE id = ?", lm.d.id); if (r) lg += "\n\n### [Bibliothèque FileMind] " + lm.d.name + " — " + (lm.d.descr || "") + "\n" + pick(r.txt, words, 4000); }
         const facts = docs.length ? docs.map(d => "- " + d.name + " : " + (d.pages ? d.pages + " pages (nombre exact)" : d.secs ? d.secs + " sections, nombre de pages inconnu" : d.n + " caractères")).join("\n") : "aucun";
         const catalog = cat.map(d => "- " + d.name + " — " + (d.descr || "") + (d.cat ? " [catégorie : " + d.cat + (d.tags ? " ; mots-clés : " + d.tags : "") + "]" : "") + (d.pages ? " (" + d.pages + " pages)" : "")).join("\n") || "(bibliothèque vide)";
@@ -396,15 +399,15 @@ export default {
             }
             note = "\n\n📨 Votre demande a été transmise au Fondateur.";
           }
-          const src = [...cite].map(([k, v]) => { const ns = [...new Set(v.ns)].sort((a, b) => a - b); return k + " (" + v.unit + (ns.length > 1 ? "s " : " ") + ns.join(", ") + ")"; }).join("\n");
+          const src = !wantSrc ? "" : [...cite].map(([k, v]) => { const ns = [...new Set(v.ns)].sort((a, b) => a - b); return k + " (" + v.unit + (ns.length > 1 ? "s " : " ") + ns.join(", ") + ")"; }).join("\n");
           const text = raw + note + (mth ? "\n\n🧮 Calcul exact vérifié : " + mth : "") + (src ? "\n\n— Sources consultées —\n" + src : "");
           await db.batch([
             db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", q, now),
             db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, now + 1)
           ]);
           await bump(db, uid, 0, Math.ceil((sys.length + q.length + text.length) / 4));
-          const ids = [...new Set([...hits.filter(h => h.scope === "lib").map(h => h.doc_id), ...meta.map(x => x.d.id)])].slice(0, 5);
-          return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"})), cites: cl.slice(0, 8)};
+          const ids = !(wantLib || wantSrc) ? [] : [...new Set([...hits.filter(h => h.scope === "lib").map(h => h.doc_id), ...meta.map(x => x.d.id)])].slice(0, 5);
+          return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"})), cites: wantSrc ? cl.slice(0, 8) : []};
         };
         const run = (model, stream) => ai.run(model, {messages, max_tokens: tier.maxTok, stream});
         if (b.stream === true) {
