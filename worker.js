@@ -73,8 +73,13 @@ async function savePages(db, scope, id, uid, pages) {
   if (rows.length) await db.batch(rows.map(r => db.prepare("INSERT OR REPLACE INTO pages (scope, doc_id, user_id, n, txt, norm) VALUES (?,?,?,?,?,?)").bind(scope, id, uid, r.n, r.t, norm(r.t))));
   return rows.length;
 }
+const TGSEEN = new Map();
 function tg(env, ctx, text) {
   if (!env.TG_TOKEN || !env.TG_CHAT) return;
+  text = String(text).split(env.TG_TOKEN).join("***");
+  const nw = Date.now(), dk = text.slice(0, 200);
+  if (TGSEEN.get(dk) > nw - 60000) return;
+  TGSEEN.set(dk, nw); if (TGSEEN.size > 200) TGSEEN.clear();
   const job = fetch("https://api.telegram.org/bot" + env.TG_TOKEN + "/sendMessage", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({chat_id: env.TG_CHAT, text: text.slice(0, 3500)})}).catch(() => {});
   if (ctx && ctx.waitUntil) ctx.waitUntil(job);
 }
@@ -210,11 +215,12 @@ export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
     const p = new URL(req.url).pathname, ai = env.AI || env.IA, db = env.DB;
-    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 8});
+    if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 12});
     try {
       if (!db) return J({error: "Liaison DB introuvable"}, 500);
       if (!ready) { await init(db); ready = true; }
       const b = await req.json().catch(() => ({}));
+      if (p === "/config") { const a = await q1(db, "SELECT v FROM settings WHERE k = 'ads_cfg'"); let ads = {}; try { ads = JSON.parse((a || {}).v || "{}"); } catch (e) {} return J({ads: {enabled: false, provider: "admob", appId: ads.appId || "", units: ads.units || {}, ...ads, enabled: false}}); }
       if (p === "/register" || p === "/login") {
         const e = String(b.email || "").trim().toLowerCase(), pw = String(b.password || "");
         if (!/^\S+@\S+\.\S+$/.test(e) || pw.length < 8) return J({error: "E-mail invalide ou mot de passe trop court (8 caractères minimum)"}, 400);
@@ -222,6 +228,7 @@ export default {
           if (await q1(db, "SELECT 1 FROM users WHERE email = ?", e)) return J({error: "Ce compte existe déjà"}, 409);
           const n = (await q1(db, "SELECT COUNT(*) c FROM users")).c, salt = crypto.randomUUID(), fe = String(env.FOUNDER_EMAIL || "").trim().toLowerCase(), role = (fe ? e === fe : n === 0) ? "founder" : "user";
           const r = await qr(db, "INSERT INTO users (email, hash, salt, role, created) VALUES (?,?,?,?,?)", e, await hash(pw, salt), salt, role, Date.now());
+          tg(env, ctx, "👤 Nouvelle inscription\n" + e + (role === "founder" ? " (Fondateur)" : "") + "\nTotal : " + (n + 1));
           return J({token: await session(db, r.meta.last_row_id), email: e, role});
         }
         const u = await q1(db, "SELECT * FROM users WHERE email = ?", e);
@@ -231,7 +238,7 @@ export default {
         return J({token: await session(db, u.id), email: u.email, role: u.role});
       }
       const tk = (req.headers.get("Authorization") || "").replace("Bearer ", "");
-      const me = tk && await q1(db, "SELECT u.id, u.email, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?", tk);
+      const me = tk && await q1(db, "SELECT u.id, u.email, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ? AND s.created > ?", tk, Date.now() - 60 * 864e5);
       if (!me) return J({error: "Non connecté"}, 401);
       const F = me.role === "founder", uid = me.id;
       if (p === "/me") return J(me);
@@ -546,6 +553,42 @@ export default {
         await bump(db, uid, 0, Math.ceil((q.length + text.length) / 4) + 300);
         return J({text});
       }
+      if (p === "/order/cancel") {
+        const r = await qr(db, "UPDATE orders SET status = 'cancelled', decided = ? WHERE ref = ? AND user_id = ? AND status IN ('pending','awaiting')", Date.now(), String(b.ref), uid);
+        if (!r.meta.changes) return J({error: "Commande introuvable ou déjà traitée"}, 404);
+        tg(env, ctx, "🚫 Commande annulée par " + me.email + "\nréf " + String(b.ref).slice(0, 20));
+        return J({ok: 1});
+      }
+      if (p === "/img/search") {
+        const qs = String(b.q || "").trim().slice(0, 100);
+        if (qs.length < 2) return J({error: "Recherche vide"}, 400);
+        const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(qs + " filetype:bitmap"), {headers: {"User-Agent": "FileMindAI/1.0"}});
+        const j = await r.json().catch(() => ({})), out = [];
+        for (const pg of Object.values((j.query || {}).pages || {})) {
+          const ii = (pg.imageinfo || [])[0]; if (!ii || !ii.thumburl) continue;
+          const md = ii.extmetadata || {}, lic = (md.LicenseShortName || {}).value || "", strip = v => String(v || "").replace(/<[^>]*>/g, "").trim().slice(0, 120);
+          if (!/^(CC|Public domain|PD)/i.test(lic)) continue;
+          out.push({url: ii.thumburl, w: ii.thumbwidth, h: ii.thumbheight, title: strip(pg.title).replace(/^File:/, ""), author: strip((md.Artist || {}).value), license: lic, page: ii.descriptionurl});
+        }
+        return J({images: out.slice(0, 6)});
+      }
+      if (p === "/img/gen") {
+        if (!ai) return J({error: "Liaison IA introuvable"}, 500);
+        const pr = String(b.prompt || "").trim().slice(0, 400);
+        if (pr.length < 3) return J({error: "Description vide"}, 400);
+        const k = "img" + uid, nw = Date.now(), L = (MC.get(k) || {v: []}).v.filter(t => t > nw - 36e5);
+        if (L.length >= (me.role === "founder" ? 40 : 8)) return J({error: "Limite d’images atteinte. Réessayez plus tard."}, 429);
+        L.push(nw); MC.set(k, {v: L, e: nw + 36e5});
+        const out = await ai.run("@cf/black-forest-labs/flux-1-schnell", {prompt: pr, steps: 6});
+        if (!out || !out.image) return J({error: "Génération impossible"}, 502);
+        await bump(db, uid, 0, 400);
+        return J({image: "data:image/jpeg;base64," + out.image, license: "Image générée par IA"});
+      }
+      if (p === "/notifs/delete") {
+        if (b.all) await qr(db, "DELETE FROM notifs WHERE user_id = ?", uid);
+        else await qr(db, "DELETE FROM notifs WHERE id = ? AND user_id = ?", +b.id, uid);
+        return J({ok: 1});
+      }
       if (p === "/orders") return J({orders: await qa(db, "SELECT * FROM orders WHERE user_id = ? ORDER BY created DESC LIMIT 20", uid)});
       if (p === "/order/create") {
         const pl = await q1(db, "SELECT * FROM plans WHERE id = ? AND price > 0", String(b.plan)), n = await q1(db, "SELECT * FROM nets WHERE id = ? AND active = 1", +b.net);
@@ -566,6 +609,7 @@ export default {
         return J({ok: 1});
       }
       if (p === "/account/delete") {
+        tg(env, ctx, "🗑 Compte supprimé : " + me.email);
         await db.batch(["docs", "chats", "usage", "subs", "sessions", "notifs"].map(t => db.prepare("DELETE FROM " + t + " WHERE user_id = ?").bind(uid)).concat(db.prepare("DELETE FROM pages WHERE scope = 'doc' AND user_id = ?").bind(uid), db.prepare("DELETE FROM users WHERE id = ?").bind(uid)));
         return J({ok: 1});
       }
@@ -595,7 +639,9 @@ export default {
             db.prepare("INSERT INTO subs (user_id, plan, until) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET plan = ?, until = ?").bind(o.user_id, o.plan, until, o.plan, until)
           ]);
           await notify(db, o.user_id, "sub", "Abonnement " + pn.name + " activé", "Votre paiement a été vérifié (réf " + o.ref + "). Formule " + pn.name + " activée le " + dt(now) + ", valable jusqu’au " + dt(until) + ". Nouvelles limites : " + pn.docs + " documents/jour" + (pn.tokens ? ", " + pn.tokens + " tokens/jour" : ", sans plafond quotidien de tokens affiché") + (o.plan === "premium" ? ". Vous bénéficiez de l’IA la plus performante." : "."));
+          tg(env, ctx, "✅ Paiement confirmé\n" + o.plan + " · " + o.price + " $ · " + o.net + " · réf " + o.ref);
         } else {
+          tg(env, ctx, "❌ Paiement refusé\n" + o.plan + " · " + o.price + " $ · " + o.net + " · réf " + o.ref);
           await qr(db, "UPDATE orders SET status = 'rejected', decided = ? WHERE ref = ?", now, o.ref);
           await notify(db, o.user_id, "sub", "Paiement non confirmé", "Votre paiement (réf " + o.ref + ") n’a pas pu être vérifié. Vous pouvez vérifier la référence de transaction ou refaire une demande.");
         }
@@ -657,6 +703,7 @@ export default {
       }
       return J({error: "Route inconnue"}, 404);
     } catch (e) {
+      tg(env, ctx, "⚠️ Erreur serveur " + p + "\n" + String(e).slice(0, 300));
       return J({error: String(e)}, 500);
     }
   }
