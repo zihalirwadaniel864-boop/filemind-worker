@@ -76,7 +76,7 @@ async function savePages(db, scope, id, uid, pages) {
 const TGSEEN = new Map();
 function tg(env, ctx, text) {
   if (!env.TG_TOKEN || !env.TG_CHAT) return;
-  text = String(text).split(env.TG_TOKEN).join("***");
+  text = "[" + (env.APP_NAME || "FileMind AI") + "]\n" + String(text).split(env.TG_TOKEN).join("***");
   const nw = Date.now(), dk = text.slice(0, 200);
   if (TGSEEN.get(dk) > nw - 60000) return;
   TGSEEN.set(dk, nw); if (TGSEEN.size > 200) TGSEEN.clear();
