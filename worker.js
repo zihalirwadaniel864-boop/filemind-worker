@@ -562,15 +562,43 @@ export default {
       if (p === "/img/search") {
         const qs = String(b.q || "").trim().slice(0, 100);
         if (qs.length < 2) return J({error: "Recherche vide"}, 400);
-        const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(qs + " filetype:bitmap"), {headers: {"User-Agent": "FileMindAI/1.0"}});
-        const j = await r.json().catch(() => ({})), out = [];
-        for (const pg of Object.values((j.query || {}).pages || {})) {
-          const ii = (pg.imageinfo || [])[0]; if (!ii || !ii.thumburl) continue;
-          const md = ii.extmetadata || {}, lic = (md.LicenseShortName || {}).value || "", strip = v => String(v || "").replace(/<[^>]*>/g, "").trim().slice(0, 120);
-          if (!/^(CC|Public domain|PD)/i.test(lic)) continue;
-          out.push({url: ii.thumburl, w: ii.thumbwidth, h: ii.thumbheight, title: strip(pg.title).replace(/^File:/, ""), author: strip((md.Artist || {}).value), license: lic, page: ii.descriptionurl});
+        const out = [], strip = v => String(v || "").replace(/<[^>]*>/g, "").trim().slice(0, 120);
+        try {
+          const r = await fetch("https://api.openverse.org/v1/images/?q=" + encodeURIComponent(qs) + "&page_size=12&license_type=commercial&mature=false", {headers: {"User-Agent": "FileMindAI/1.0", Accept: "application/json"}});
+          const j = await r.json().catch(() => ({}));
+          for (const i of (j.results || [])) {
+            if (!i.id || !i.license) continue;
+            const l = String(i.license).toLowerCase(), lic = l === "cc0" ? "CC0" : l === "pdm" ? "Domaine public" : "CC " + l.toUpperCase() + (i.license_version ? " " + i.license_version : "");
+            out.push({url: "https://api.openverse.org/v1/images/" + i.id + "/thumb/", license: lic, page: i.foreign_landing_url || "", credit: [strip(i.title), strip(i.creator), lic, strip(i.source || i.provider)].filter(Boolean).join(" · ")});
+            if (out.length >= 8) break;
+          }
+        } catch (e) {}
+        if (!out.length) {
+          try {
+            const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=10&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(qs + " filetype:bitmap"), {headers: {"User-Agent": "FileMindAI/1.0 (Cloudflare Worker)", "Api-User-Agent": "FileMindAI/1.0"}});
+            const j = await r.json().catch(() => ({}));
+            for (const pg of Object.values((j.query || {}).pages || {})) {
+              const ii = (pg.imageinfo || [])[0]; if (!ii || !ii.thumburl) continue;
+              const md = ii.extmetadata || {}, lic = (md.LicenseShortName || {}).value || "";
+              if (!/^(CC|Public domain|PD)/i.test(lic)) continue;
+              out.push({url: ii.thumburl, license: lic, page: ii.descriptionurl || "", credit: [strip(pg.title).replace(/^File:/, ""), strip((md.Artist || {}).value), lic, "Wikimedia Commons"].filter(Boolean).join(" · ")});
+              if (out.length >= 8) break;
+            }
+          } catch (e) {}
         }
-        return J({images: out.slice(0, 6)});
+        return J({images: out});
+      }
+      if (p === "/img/get") {
+        let u; try { u = new URL(String(b.url || "")); } catch (e) { return J({error: "Adresse invalide"}, 400); }
+        if (u.protocol !== "https:" || !(u.hostname === "api.openverse.org" || u.hostname === "upload.wikimedia.org")) return J({error: "Source non autorisée"}, 400);
+        const r = await fetch(u.href, {headers: {"User-Agent": "FileMindAI/1.0"}, redirect: "follow"});
+        const ct = r.headers.get("content-type") || "";
+        if (!r.ok || !/^image\//.test(ct)) return J({error: "Image inaccessible"}, 502);
+        const buf = await r.arrayBuffer();
+        if (buf.byteLength > 3e6) return J({error: "Image trop lourde"}, 413);
+        const a = new Uint8Array(buf); let bin = "";
+        for (let k = 0; k < a.length; k += 0x8000) bin += String.fromCharCode.apply(null, a.subarray(k, k + 0x8000));
+        return J({data: "data:" + ct.split(";")[0] + ";base64," + btoa(bin)});
       }
       if (p === "/img/gen") {
         if (!ai) return J({error: "Liaison IA introuvable"}, 500);
