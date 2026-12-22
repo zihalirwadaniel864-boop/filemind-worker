@@ -616,6 +616,15 @@ export default {
       if (!p.startsWith("/admin/")) return J({error: "Route inconnue"}, 404);
       if (!F) return J({error: "Accès réservé au Fondateur"}, 403);
       MC.clear();
+      if (p === "/admin/tgtest") {
+        if (!env.TG_TOKEN) return J({ok: 0, msg: "TG_TOKEN absent : variable non définie sur ce Worker (nom exact, en majuscules) ou Worker non redéployé."});
+        if (!env.TG_CHAT) return J({ok: 0, msg: "TG_CHAT absent : variable non définie sur ce Worker."});
+        try {
+          const r = await fetch("https://api.telegram.org/bot" + env.TG_TOKEN + "/sendMessage", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({chat_id: env.TG_CHAT, text: "[" + (env.APP_NAME || "FileMind AI") + "]\n✅ Test Telegram réussi"})});
+          const j = await r.json().catch(() => ({}));
+          return J({ok: j.ok ? 1 : 0, msg: j.ok ? "Message envoyé" : "Telegram a refusé : " + String(j.description || r.status).split(env.TG_TOKEN).join("***")});
+        } catch (e) { return J({ok: 0, msg: "Telegram injoignable : " + String(e).split(env.TG_TOKEN).join("***")}); }
+      }
       if (p === "/admin/stats") {
         const c = async s => (await q1(db, s)).c, d = await today(db);
         return J({
