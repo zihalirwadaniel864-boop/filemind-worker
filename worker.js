@@ -562,20 +562,30 @@ export default {
       if (p === "/img/search") {
         const qs = String(b.q || "").trim().slice(0, 100);
         if (qs.length < 2) return J({error: "Recherche vide"}, 400);
-        const out = [], strip = v => String(v || "").replace(/<[^>]*>/g, "").trim().slice(0, 120);
-        try {
-          const r = await fetch("https://api.openverse.org/v1/images/?q=" + encodeURIComponent(qs) + "&page_size=12&license_type=commercial&mature=false", {headers: {"User-Agent": "FileMindAI/1.0", Accept: "application/json"}});
-          const j = await r.json().catch(() => ({}));
-          for (const i of (j.results || [])) {
-            if (!i.id || !i.license) continue;
-            const l = String(i.license).toLowerCase(), lic = l === "cc0" ? "CC0" : l === "pdm" ? "Domaine public" : "CC " + l.toUpperCase() + (i.license_version ? " " + i.license_version : "");
-            out.push({url: "https://api.openverse.org/v1/images/" + i.id + "/thumb/", license: lic, page: i.foreign_landing_url || "", credit: [strip(i.title), strip(i.creator), lic, strip(i.source || i.provider)].filter(Boolean).join(" · ")});
-            if (out.length >= 8) break;
-          }
-        } catch (e) {}
+        const out = [], strip = v => String(v || "").replace(/<[^>]*>/g, "").trim().slice(0, 120), cat = String(b.cat || "all");
+        let q2 = qs;
+        if (ai && /[àâçéèêëîïôûùüÿœ]|\b(le|la|les|de|des|du|un|une|et|en|au|aux|pour|sur|avec|carte|image|photo)\b/i.test(qs)) {
+          try { const tr = await ai.run("@cf/meta/m2m100-1.2b", {text: qs, source_lang: "french", target_lang: "english"}); if (tr && tr.translated_text) q2 = String(tr.translated_text).slice(0, 100); } catch (e) {}
+        }
+        const catP = {all: "photograph,illustration", photo: "photograph", illus: "illustration", old: "digitized_artwork"}[cat] || "";
+        const ov = async (q, c) => {
+          try {
+            const r = await fetch("https://api.openverse.org/v1/images/?q=" + encodeURIComponent(q) + "&page_size=16&license_type=commercial&mature=false" + (c ? "&category=" + c : ""), {headers: {"User-Agent": "FileMindAI/1.0", Accept: "application/json"}});
+            const j = await r.json().catch(() => ({}));
+            for (const i of (j.results || [])) {
+              if (!i.id || !i.license || out.some(o => o.url.includes(i.id))) continue;
+              const l = String(i.license).toLowerCase(), lic = l === "cc0" ? "CC0" : l === "pdm" ? "Domaine public" : "CC " + l.toUpperCase() + (i.license_version ? " " + i.license_version : "");
+              out.push({url: "https://api.openverse.org/v1/images/" + i.id + "/thumb/", license: lic, page: i.foreign_landing_url || "", credit: [strip(i.title), strip(i.creator), lic, strip(i.source || i.provider)].filter(Boolean).join(" · ")});
+              if (out.length >= 8) break;
+            }
+          } catch (e) {}
+        };
+        await ov(q2, catP);
+        if (out.length < 4 && q2 !== qs) await ov(qs, catP);
+        if (out.length < 4 && catP && cat === "all") await ov(q2, "");
         if (!out.length) {
           try {
-            const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=10&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(qs + " filetype:bitmap"), {headers: {"User-Agent": "FileMindAI/1.0 (Cloudflare Worker)", "Api-User-Agent": "FileMindAI/1.0"}});
+            const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=10&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(q2 + " filetype:bitmap|drawing"), {headers: {"User-Agent": "FileMindAI/1.0 (Cloudflare Worker)", "Api-User-Agent": "FileMindAI/1.0"}});
             const j = await r.json().catch(() => ({}));
             for (const pg of Object.values((j.query || {}).pages || {})) {
               const ii = (pg.imageinfo || [])[0]; if (!ii || !ii.thumburl) continue;
