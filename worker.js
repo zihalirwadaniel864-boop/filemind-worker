@@ -27,6 +27,7 @@ const SQL = [
   "CREATE TABLE IF NOT EXISTS notifs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, kind TEXT, title TEXT, body TEXT, created INTEGER, read INTEGER DEFAULT 0)",
   "CREATE INDEX IF NOT EXISTS ix_notifs_u ON notifs (user_id)",
   "CREATE TABLE IF NOT EXISTS study (scope TEXT, doc_id INTEGER, kind TEXT, result TEXT, created INTEGER, PRIMARY KEY (scope, doc_id, kind))",
+  "CREATE TABLE IF NOT EXISTS files (scope TEXT, doc_id INTEGER, seq INTEGER, total INTEGER, data TEXT, PRIMARY KEY (scope, doc_id, seq))",
   "CREATE TABLE IF NOT EXISTS edocs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, html TEXT, doc_id INTEGER, updated INTEGER)"
 ];
 const GUIDE = `FONCTIONNALITÉS ACTUELLES DE FILEMIND AI :
@@ -312,7 +313,19 @@ export default {
         if (!d) return J({error: "Document introuvable"}, 404);
         return J({ok: await savePages(db, "doc", d.id, uid, b.pages)});
       }
+      if (p === "/file/put" || p === "/file/get") {
+        const sc = b.scope === "lib" ? "lib" : "doc", id = +b.id, seq = (+b.seq) | 0;
+        const own = sc === "lib" ? await q1(db, "SELECT id FROM lib WHERE id = ?", id) : await q1(db, "SELECT id FROM docs WHERE id = ? AND user_id = ?", id, uid);
+        if (!own) return J({error: "Document introuvable"}, 404);
+        if (p === "/file/get") { const r = await q1(db, "SELECT total, data FROM files WHERE scope = ? AND doc_id = ? AND seq = ?", sc, id, seq); return J(r || {total: 0}); }
+        const total = (+b.total) | 0, data = String(b.data || "");
+        if (sc === "lib" && !F) return J({error: "Réservé au Fondateur"}, 403);
+        if (total < 1 || total > 14 || seq < 0 || seq >= total || data.length > 1000000) return J({error: "Fichier trop volumineux (10 Mo maximum)"}, 413);
+        await qr(db, "INSERT OR REPLACE INTO files (scope, doc_id, seq, total, data) VALUES (?,?,?,?,?)", sc, id, seq, total, data);
+        return J({ok: 1});
+      }
       if (p === "/docs/delete") {
+        await qr(db, "DELETE FROM files WHERE scope = 'doc' AND doc_id IN (SELECT id FROM docs WHERE id = ? AND user_id = ?)", +b.id, uid);
         await db.batch([db.prepare("DELETE FROM pages WHERE scope = 'doc' AND doc_id = ? AND user_id = ?").bind(+b.id, uid), db.prepare("DELETE FROM docs WHERE id = ? AND user_id = ?").bind(+b.id, uid)]);
         return J({ok: 1});
       }
@@ -337,6 +350,31 @@ export default {
         const wantSrc = /source|reference|d.ou (vient|tires|tiens)|quelle? page|quels? (document|fichier)|justifie|cite[rz]? |where .*(from|find)|which (page|document)/.test(nq), wantLib = /biblioth|librar/.test(nq), overview = /resum|synthese|sommaire|plan du|de quoi (parle|traite)|vue d.ensemble/.test(nq);
         const pm = nq.match(/page\s*(?:n\s*)?(\d{1,4})/), last = /derniere page|last page/.test(nq);
         const kw = words.map(x => "%" + x + "%"), mth = mathCheck(q);
+        // Page demandée : document nommé, sinon document ouvert, sinon dernier importé
+        let target = null, wanted = 0, pageRow = null;
+        if (pm || last) {
+          const [mine, shared] = await Promise.all([
+            qa(db, "SELECT id, name, pages, secs, 'doc' scope FROM docs WHERE user_id = ? AND status = 'ok' ORDER BY id DESC", uid),
+            qa(db, "SELECT id, name, pages, secs, 'lib' scope FROM lib ORDER BY id DESC")
+          ]);
+          const all = [...mine, ...shared].filter(d => d.pages || d.secs);
+          const named = all.map(d => ({d, s: words.filter(x => !GEN.has(x) && norm(d.name).includes(x)).length})).filter(x => x.s > 0).sort((a, b) => b.s - a.s)[0];
+          const open = b.ctx && all.find(d => d.scope === b.ctx.scope && d.id === +b.ctx.id);
+          target = named ? named.d : open || all[0] || null;
+          if (target) {
+            wanted = last ? (target.pages || target.secs) : +pm[1];
+            pageRow = await q1(db, "SELECT scope, doc_id, n, txt FROM pages WHERE scope = ? AND doc_id = ? AND n = ?", target.scope, target.id, wanted);
+            const unit = target.pages ? "page" : "section";
+            const wantsText = /contenu|contient|affiche|montre|recopie|lis[ -]|qu.?y a|ecrit/.test(nq) && !/explique|resume|analyse|tradui|question|quiz/.test(nq);
+            if (!pageRow || wantsText) {
+              const text = pageRow ? "Contenu de la " + unit + " " + wanted + " de « " + target.name + " » :\n\n" + pageRow.txt
+                : "Je n’ai pas de texte pour la " + unit + " " + wanted + " de « " + target.name + " ». Elle n’existe pas, ou c’est une image sans texte lisible. Vous pouvez la voir dans Fichiers.";
+              await db.batch([db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", q, now), db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, now + 1)]);
+              if (!b.stream) return J({text, refs: []});
+              return new Response("data: " + JSON.stringify({done: true, text, refs: []}) + "\n\n", {headers: {...H, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}});
+            }
+          }
+        }
         const [docs, cat, nets, plansTxt, extra, cnt, hist, hits, legacy] = await Promise.all([
           qa(db, "SELECT id, name, pages, secs, LENGTH(txt) n FROM docs WHERE user_id = ? AND status = 'ok' ORDER BY id DESC LIMIT 20", uid),
           memo("cat", 30000, () => qa(db, "SELECT id, name, descr, cat, tags, pages, secs FROM lib ORDER BY id DESC LIMIT 60")),
@@ -365,24 +403,21 @@ export default {
         for (const x of scr) { const k = x.h.scope + x.h.doc_id; dsum.set(k, (dsum.get(k) || 0) + x.s); }
         const dtop = Math.max(0, ...dsum.values()), smax = Math.max(0, ...scr.map(x => x.s)), smin = Math.min(2, smax);
         const sc = scr.filter(x => x.s >= smin && dsum.get(x.h.scope + x.h.doc_id) >= 0.5 * dtop).sort((a, b) => b.s - a.s).slice(0, tier.pages).map(x => x.h);
-        const pd = docs.find(d => d.secs || d.pages), forced = [];
-        if (pd && (pm || last)) {
-          const r = await q1(db, "SELECT scope, doc_id, n, txt FROM pages WHERE scope = 'doc' AND doc_id = ? AND n = ?", pd.id, last ? (pd.pages || pd.secs) : +pm[1]);
-          if (r) forced.push(r);
-        }
+        const pd = docs.find(d => d.secs || d.pages);
         let ov = "";
         if (pd && overview) {
           const rows = await qa(db, "SELECT n, SUBSTR(txt, 1, 220) t FROM pages WHERE scope = 'doc' AND doc_id = ? ORDER BY n LIMIT 80", pd.id);
           ov = "\n\nSURVOL DU DOCUMENT « " + pd.name + " » (début de chaque " + (pd.pages ? "page" : "section") + ") :\n" + rows.map(r => r.n + ". " + r.t).join("\n");
         }
+        if (pageRow) (target.scope === "lib" ? ln : dn).set(target.id, target);
         const info = h => { const m = h.scope === "lib" ? ln.get(h.doc_id) : dn.get(h.doc_id); return {lib: h.scope === "lib", name: m ? m.name : "?", unit: m && m.pages ? "page" : "section"}; };
         const seen = new Set(), ex = [], cite = new Map(), cl = [];
-        for (const h of [...forced, ...sc]) {
+        for (const h of pageRow ? [pageRow] : sc) {
           const k = h.scope + h.doc_id + "-" + h.n;
           if (seen.has(k)) continue;
           seen.add(k);
           const i = info(h); cl.push({scope: h.scope, id: h.doc_id, n: h.n, name: i.name, unit: i.unit});
-          ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + h.txt.slice(0, 1500));
+          ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + h.txt.slice(0, pageRow ? 6000 : 1500));
           const ck = (i.lib ? "Bibliothèque · " : "Document · ") + i.name;
           if (!cite.has(ck)) cite.set(ck, {unit: i.unit, ns: []});
           cite.get(ck).ns.push(h.n);
@@ -394,7 +429,7 @@ export default {
         const facts = docs.length ? docs.map(d => "- " + d.name + " : " + (d.pages ? d.pages + " pages (nombre exact)" : d.secs ? d.secs + " sections, nombre de pages inconnu" : d.n + " caractères")).join("\n") : "aucun";
         const catalog = cat.map(d => "- " + d.name + " — " + (d.descr || "") + (d.cat ? " [catégorie : " + d.cat + (d.tags ? " ; mots-clés : " + d.tags : "") + "]" : "") + (d.pages ? " (" + d.pages + " pages)" : "")).join("\n") || "(bibliothèque vide)";
         const fresh = !cnt.a && !cnt.b;
-        const sys = RULES2 + "\n\n" + GUIDE + (extra ? "\n\nNOUVEAUTÉS ET PRÉCISIONS DU FONDATEUR :\n" + extra : "") + "\n\nÉTAT ACTUEL :\n" + plansTxt + "\nRéseaux de paiement disponibles : " + nets + "\nUtilisateur : " + (fresh ? "NOUVEAU (aucun document, aucune conversation)" : "habitué") + "\n\nDOCUMENTS IMPORTÉS PAR L’UTILISATEUR :\n" + facts + "\n\nCATALOGUE DE LA BIBLIOTHÈQUE FILEMIND (tous les documents) :\n" + catalog + ov + "\n\nEXTRAITS PERTINENTS (chaque extrait indique sa source et sa page) :\n" + (ex.join("\n\n") || "aucun") + (lg ? "\n\n" + lg : "") + (mth ? "\n\nVÉRIFICATION PAR CALCUL EXACT (résultat déterministe, à reprendre tel quel) : " + mth : "");
+        const sys = RULES2 + "\n\n" + GUIDE + (extra ? "\n\nNOUVEAUTÉS ET PRÉCISIONS DU FONDATEUR :\n" + extra : "") + "\n\nÉTAT ACTUEL :\n" + plansTxt + "\nRéseaux de paiement disponibles : " + nets + "\nUtilisateur : " + (fresh ? "NOUVEAU (aucun document, aucune conversation)" : "habitué") + "\n\nDOCUMENTS IMPORTÉS PAR L’UTILISATEUR :\n" + facts + "\n\nCATALOGUE DE LA BIBLIOTHÈQUE FILEMIND (tous les documents) :\n" + catalog + ov + "\n\nEXTRAITS PERTINENTS (chaque extrait indique sa source et sa page) :\n" + (ex.join("\n\n") || "aucun") + (lg && !pageRow ? "\n\n" + lg : "") + (mth ? "\n\nVÉRIFICATION PAR CALCUL EXACT (résultat déterministe, à reprendre tel quel) : " + mth : "");
         const modeTxt = b.mode === "guide" ? "\n\nMODE GUIDE : agis comme un tuteur socratique. Ne donne pas tout de suite la réponse finale : pose une seule question à la fois pour faire réfléchir, donne un indice si l’élève bloque, puis confirme et explique quand il trouve." : b.mode === "exam" ? "\n\nMODE EXAMEN : pose UNE question d’examen à la fois sur le contenu des documents (QCM ou question courte), attends la réponse de l’élève, corrige-la, donne la bonne réponse avec la page, puis propose la question suivante en gardant le score." : "";
         const messages = [{role: "system", content: sys + modeTxt}, ...hist.map(h => ({role: h.role, content: h.txt})), {role: "user", content: q}];
         const finish = async rawIn => {
@@ -647,6 +682,7 @@ export default {
         return J({ok: 1});
       }
       if (p === "/account/delete") {
+        await qr(db, "DELETE FROM files WHERE scope = 'doc' AND doc_id IN (SELECT id FROM docs WHERE user_id = ?)", uid);
         tg(env, ctx, "🗑 Compte supprimé : " + me.email);
         await db.batch(["docs", "chats", "usage", "subs", "sessions", "notifs"].map(t => db.prepare("DELETE FROM " + t + " WHERE user_id = ?").bind(uid)).concat(db.prepare("DELETE FROM pages WHERE scope = 'doc' AND user_id = ?").bind(uid), db.prepare("DELETE FROM users WHERE id = ?").bind(uid)));
         return J({ok: 1});
@@ -734,7 +770,7 @@ export default {
         if (!d) return J({error: "Document introuvable"}, 404);
         return J({ok: await savePages(db, "lib", d.id, 0, b.pages)});
       }
-      if (p === "/admin/lib/del") { await db.batch([db.prepare("DELETE FROM pages WHERE scope = 'lib' AND doc_id = ?").bind(+b.id), db.prepare("DELETE FROM lib WHERE id = ?").bind(+b.id)]); return J({ok: 1}); }
+      if (p === "/admin/lib/del") { await db.batch([db.prepare("DELETE FROM files WHERE scope = 'lib' AND doc_id = ?").bind(+b.id), db.prepare("DELETE FROM pages WHERE scope = 'lib' AND doc_id = ?").bind(+b.id), db.prepare("DELETE FROM lib WHERE id = ?").bind(+b.id)]); return J({ok: 1}); }
       if (p === "/admin/req") {
         if (b.action === "done") await qr(db, "UPDATE reqs SET status = 'done' WHERE id = ?", +b.id);
         else await qr(db, "DELETE FROM reqs WHERE id = ?", +b.id);
