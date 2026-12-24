@@ -204,6 +204,8 @@ const STUDY = {
 };
 let ready = false;
 async function init(db) {
+  // Base déjà préparée : une seule requête au lieu d’une dizaine
+  try { if (await db.prepare("SELECT 1 FROM settings WHERE k = 'schema' AND v = '23'").first()) return; } catch (e) {}
   await db.batch(SQL.map(s => db.prepare(s)));
   for (const [t, c] of [["lib", "cat TEXT"], ["lib", "tags TEXT"], ["lib", "pages INTEGER"], ["lib", "secs INTEGER"], ["docs", "pages INTEGER"], ["docs", "secs INTEGER"], ["docs", "cat TEXT"], ["docs", "tags TEXT"], ["orders", "decided INTEGER"]]) { try { await db.prepare("ALTER TABLE " + t + " ADD COLUMN " + c).run(); } catch (e) {} }
   if (!(await q1(db, "SELECT COUNT(*) c FROM plans")).c) {
@@ -212,6 +214,7 @@ async function init(db) {
       ...["Airtel Money","Orange Money","M-Pesa (Vodacom)","Afrimoney"].map(n => db.prepare("INSERT INTO nets (name, number, holder, info, active) VALUES (?,?,?,?,1)").bind(n, "À renseigner", "À renseigner", "Envoyez le montant exact, puis saisissez la référence reçue par SMS."))
     ]);
   }
+  await db.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('schema', '23')").run();
 }
 async function today(db) {
   const r = await q1(db, "SELECT v FROM settings WHERE k = 'tz'");
