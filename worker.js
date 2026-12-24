@@ -1,6 +1,8 @@
-const M1 = "@cf/meta/llama-3.1-8b-instruct-fp8-fast", M2 = "@cf/meta/llama-4-scout-17b-16e-instruct";
+const M1 = "@cf/meta/llama-4-scout-17b-16e-instruct", M2 = M1;
 // Modèles de secours : si l'un est retiré ou en panne, le suivant prend la place
-const BACKUP = [M2, "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash"];
+const BACKUP = [M2, "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/zai-org/glm-4.7-flash", "@cf/google/gemma-4-26b-a4b-it"];
+// Ces modèles « réfléchissent » avant de répondre : désactivé pour la vitesse
+const THINKS = /gemma-4|glm-|qwen3/;
 const DEAD = new Set();
 function withBackup(ai, onSwitch) {
   if (!ai) return ai;
@@ -11,12 +13,12 @@ function withBackup(ai, onSwitch) {
     for (const m of [...new Set([model, ...BACKUP])]) {
       if (DEAD.has(m)) continue;
       try {
-        const out = await ai.run(m, input);
+        const out = await ai.run(m, THINKS.test(m) ? {...input, chat_template_kwargs: {enable_thinking: false}} : input);
         if (input.stream) { if (m !== model && onSwitch) await onSwitch(model, m); return out; }
         const text = out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
         if (text) { if (m !== model && onSwitch) await onSwitch(model, m); return {...out, response: text}; }
         last = new Error("Réponse vide de " + m);
-      } catch (e) { last = e; if (/5028|deprecated/i.test(String(e))) DEAD.add(m); }
+      } catch (e) { last = e; if (/5028|5007|deprecated|no such model/i.test(String(e))) DEAD.add(m); }
     }
     throw last || new Error("Aucun modèle IA disponible");
   }};
