@@ -351,6 +351,12 @@ export default {
         const sc = b.scope === "lib" ? "lib" : "doc", id = +b.id, seq = (+b.seq) | 0;
         const own = sc === "lib" ? await q1(db, "SELECT id FROM lib WHERE id = ?", id) : await q1(db, "SELECT id FROM docs WHERE id = ? AND user_id = ?", id, uid);
         if (!own) return J({error: "Document introuvable"}, 404);
+        if (p === "/file/get" && b.part !== undefined) {
+          const k = Math.max(0, (+b.part) | 0), r = await q1(db, "SELECT substr(data, ?, 333332) d FROM files WHERE scope = ? AND doc_id = ? AND seq = ?", (k % 3) * 333332 + 1, sc, id, Math.floor(k / 3));
+          if (k) return J({data: (r && r.d) || ""});
+          const z = await q1(db, "SELECT SUM(LENGTH(data)) n, SUM(CASE WHEN seq = total - 1 THEN LENGTH(data) - LENGTH(RTRIM(data, '=')) ELSE 0 END) eq FROM files WHERE scope = ? AND doc_id = ?", sc, id);
+          return J({data: (r && r.d) || "", size: z && z.n ? z.n / 4 * 3 - z.eq : 0});
+        }
         if (p === "/file/get") { const r = await q1(db, "SELECT total, data FROM files WHERE scope = ? AND doc_id = ? AND seq = ?", sc, id, seq); return J(r || {total: 0}); }
         const total = (+b.total) | 0, data = String(b.data || "");
         if (sc === "lib" && !F) return J({error: "Réservé au Fondateur"}, 403);
@@ -382,7 +388,10 @@ export default {
         if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
         const nq = norm(q), words = [...new Set(nq.split(/[^a-z0-9]+/).filter(x => x.length > 2 && !STOP.has(x)))].slice(0, 8);
         const wantSrc = /source|reference|d.ou (vient|tires|tiens)|quelle? page|quels? (document|fichier)|justifie|cite[rz]? |where .*(from|find)|which (page|document)/.test(nq), wantLib = /biblioth|librar/.test(nq), overview = /resum|synthese|sommaire|plan du|de quoi (parle|traite)|vue d.ensemble/.test(nq);
-        const pm = nq.match(/page\s*(?:n\s*)?(\d{1,4})/), last = /derniere page|last page/.test(nq);
+        const NB = {un: 1, une: 1, premiere: 1, deux: 2, deuxieme: 2, trois: 3, troisieme: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10};
+        const np = nq.replace(/page\s+(un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\b/, (x, w) => "page " + NB[w]).replace(/\b(premiere|deuxieme|troisieme) page/, (x, w) => "page " + NB[w]).replace(/\b(\d{1,4})\s*(?:e|eme|ere) page/, "page $1");
+        const cur = /cette page/.test(nq) && b.ctx && +b.ctx.page;
+        const pm = cur ? ["", cur] : np.match(/page\s*(?:numero|num|no|n)?[^a-z0-9]{0,3}(\d{1,4})/), last = /derniere page|last page/.test(nq);
         const kw = words.map(x => "%" + x + "%"), mth = mathCheck(q);
         // Page demandée : document nommé, sinon document ouvert, sinon dernier importé
         let target = null, wanted = 0, pageRow = null;
@@ -392,7 +401,7 @@ export default {
             qa(db, "SELECT id, name, pages, secs, 'lib' scope FROM lib ORDER BY id DESC")
           ]);
           const all = [...mine, ...shared].filter(d => d.pages || d.secs);
-          const named = all.map(d => ({d, s: words.filter(x => !GEN.has(x) && norm(d.name).includes(x)).length})).filter(x => x.s > 0).sort((a, b) => b.s - a.s)[0];
+          const named = all.map(d => ({d, s: (toks => words.filter(x => !GEN.has(x) && toks.some(k => k.includes(x) || (k.length > 4 && x.startsWith(k)))).length)(norm(d.name).split(/[^a-z0-9]+/))})).filter(x => x.s > 0).sort((a, b) => b.s - a.s)[0];
           const open = b.ctx && all.find(d => d.scope === b.ctx.scope && d.id === +b.ctx.id);
           target = named ? named.d : open || all[0] || null;
           if (target) {
@@ -487,7 +496,8 @@ export default {
           const ids = !(wantLib || wantSrc) ? [] : [...new Set([...hits.filter(h => h.scope === "lib").map(h => h.doc_id), ...meta.map(x => x.d.id)])].slice(0, 5);
           return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"})), cites: wantSrc ? cl.slice(0, 8) : []};
         };
-        const run = (model, stream) => ai.run(model, {messages, max_tokens: tier.maxTok, stream});
+        if (pageRow) messages[0].content += "\n\nLe texte COMPLET de la page demandée t’est fourni. Ne dis jamais que tu n’y as pas accès. Explique la page comme un excellent professeur : reprends chaque point dans l’ordre, même les petits détails, définis les termes difficiles, sans rien inventer.";
+        const run = (model, stream) => ai.run(model, {messages, max_tokens: pageRow ? Math.max(tier.maxTok, 1800) : tier.maxTok, stream});
         if (b.stream === true) {
           let st;
           try { st = await run(tier.model, true); } catch (e) { st = await run(M1, true); }
