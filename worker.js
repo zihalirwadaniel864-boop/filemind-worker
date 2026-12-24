@@ -1,4 +1,26 @@
-const M1 = "@cf/meta/llama-3.2-3b-instruct", M2 = "@cf/meta/llama-3.1-8b-instruct";
+const M1 = "@cf/meta/llama-3.1-8b-instruct-fp8-fast", M2 = "@cf/meta/llama-4-scout-17b-16e-instruct";
+// Modèles de secours : si l'un est retiré ou en panne, le suivant prend la place
+const BACKUP = [M2, "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash"];
+const DEAD = new Set();
+function withBackup(ai, onSwitch) {
+  if (!ai) return ai;
+  return {run: async (model, input) => {
+    const msgs = input && input.messages;
+    if (!msgs || msgs.some(m => Array.isArray(m.content))) return ai.run(model, input);
+    let last;
+    for (const m of [...new Set([model, ...BACKUP])]) {
+      if (DEAD.has(m)) continue;
+      try {
+        const out = await ai.run(m, input);
+        if (input.stream) { if (m !== model && onSwitch) await onSwitch(model, m); return out; }
+        const text = out && (out.response || (out.choices && out.choices[0] && out.choices[0].message && out.choices[0].message.content));
+        if (text) { if (m !== model && onSwitch) await onSwitch(model, m); return {...out, response: text}; }
+        last = new Error("Réponse vide de " + m);
+      } catch (e) { last = e; if (/5028|deprecated/i.test(String(e))) DEAD.add(m); }
+    }
+    throw last || new Error("Aucun modèle IA disponible");
+  }};
+}
 const H = {"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET,POST,OPTIONS","Access-Control-Allow-Headers":"Content-Type,Authorization","Content-Type":"application/json"};
 const J = (o, s = 200) => new Response(JSON.stringify(o), {status: s, headers: H});
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
@@ -215,7 +237,14 @@ async function session(db, uid) {
 export default {
   async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
-    const p = new URL(req.url).pathname, ai = env.AI || env.IA, db = env.DB;
+    const p = new URL(req.url).pathname, db = env.DB, ai = withBackup(env.AI || env.IA, async (from, to) => {
+      // Alerte Telegram : une fois par jour et par remplacement
+      try {
+        const k = "switch:" + from + ">" + to, day = new Date().toISOString().slice(0, 10);
+        const r = await db.prepare("INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE v <> excluded.v").bind(k, day).run();
+        if (!r.meta || r.meta.changes !== 0) tg(env, ctx, "🔁 Modèle IA remplacé automatiquement\nIndisponible : " + from + "\nUtilisé à sa place : " + to);
+      } catch (e) {}
+    });
     if (req.method !== "POST") return J({ok: "FileMind worker OK", db: !!db, ai: !!ai, v: 12});
     try {
       if (!db) return J({error: "Liaison DB introuvable"}, 500);
@@ -571,8 +600,8 @@ export default {
         if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
         if ((await q1(db, "SELECT COUNT(*) c FROM chats WHERE user_id = ? AND role = 'user' AND created > ?", uid, Date.now() - 60000)).c >= 6) return J({error: "Trop de messages. Réessayez dans une minute."}, 429);
         const bytes = Uint8Array.from(atob(img.split(",")[1]), c => c.charCodeAt(0));
-        const attempts = [["@cf/meta/llama-3.2-11b-vision-instruct", {messages: [{role: "user", content: [{type: "text", text: q}, {type: "image_url", image_url: {url: img}}]}], max_tokens: 700}]];
-        if (bytes.length < 400000) attempts.push(["@cf/llava-hf/llava-1.5-7b-hf", {prompt: q, image: [...bytes], max_tokens: 500}]);
+        const vision = {messages: [{role: "user", content: [{type: "text", text: q}, {type: "image_url", image_url: {url: img}}]}], max_tokens: 700};
+        const attempts = [[M2, vision], ["@cf/google/gemma-4-26b-a4b-it", vision]];
         let text = "", err = "";
         for (const [m, inp] of attempts) {
           try {
