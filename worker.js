@@ -642,9 +642,12 @@ export default {
         const qs = String(b.q || "").trim().slice(0, 100);
         if (qs.length < 2) return J({error: "Recherche vide"}, 400);
         const out = [], strip = v => String(v || "").replace(/<[^>]*>/g, "").trim().slice(0, 120), cat = String(b.cat || "all");
-        let q2 = qs;
-        if (ai && /[àâçéèêëîïôûùüÿœ]|\b(le|la|les|de|des|du|un|une|et|en|au|aux|pour|sur|avec|carte|image|photo)\b/i.test(qs)) {
-          try { const tr = await ai.run("@cf/meta/m2m100-1.2b", {text: qs, source_lang: "french", target_lang: "english"}); if (tr && tr.translated_text) q2 = String(tr.translated_text).slice(0, 100); } catch (e) {}
+        // Demande de schéma ? Puis mots-clés techniques en anglais (les banques d’images sont surtout en anglais)
+        const diag = /parti|sch[ée]ma|diagram|coupe|anatomie|l[ée]gend|composant|organes|fonctionnement|structure|circuit/i.test(qs);
+        const sujet = qs.replace(/\b(donne|montre|cherche)([- ]moi)?\b|\b(une?|des|les?)\s+(image|photo|sch[ée]ma)s?\b|\b(image|photo)s?\s+(de|d['’])|\b(avec|et)\s+(ses?|les)\s+(parties?|composants|l[ée]gendes?)\b.*$|\b(de\s+)?parties?\s+(de|d['’])/gi, " ").replace(/\s+/g, " ").trim() || qs;
+        let q2 = sujet.replace(/moteurs? [àa] (explosion|combustion( interne)?)/i, "internal combustion engine").replace(/moteurs? [ée]lectriques?/i, "electric motor").replace(/^(un|une|le|la|les|des)\s+/i, "");
+        if (ai && q2 === sujet.replace(/^(un|une|le|la|les|des)\s+/i, "")) {
+          try { const r = await ai.run(M1, {max_tokens: 20, temperature: 0, messages: [{role: "system", content: "Reply only with 1 to 4 English search keywords for this image request, using the correct technical term. No punctuation."}, {role: "user", content: sujet}]}); const k = String((r && r.response) || "").replace(/[^A-Za-z0-9 -]/g, " ").replace(/\s+/g, " ").trim(); if (k) q2 = k.slice(0, 80); } catch (e) {}
         }
         const catP = {all: "photograph,illustration", photo: "photograph", illus: "illustration", old: "digitized_artwork"}[cat] || "";
         const ov = async (q, c) => {
@@ -659,12 +662,9 @@ export default {
             }
           } catch (e) {}
         };
-        await ov(q2, catP);
-        if (out.length < 4 && q2 !== qs) await ov(qs, catP);
-        if (out.length < 4 && catP && cat === "all") await ov(q2, "");
-        if (!out.length) {
+        const commons = async q => {
           try {
-            const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=10&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(q2 + " filetype:bitmap|drawing"), {headers: {"User-Agent": "FileMindAI/1.0 (Cloudflare Worker)", "Api-User-Agent": "FileMindAI/1.0"}});
+            const r = await fetch("https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=10&format=json&prop=imageinfo&iiprop=url|size|extmetadata&iiurlwidth=900&gsrsearch=" + encodeURIComponent(q + " filetype:bitmap|drawing"), {headers: {"User-Agent": "FileMindAI/1.0 (Cloudflare Worker)", "Api-User-Agent": "FileMindAI/1.0"}});
             const j = await r.json().catch(() => ({}));
             for (const pg of Object.values((j.query || {}).pages || {})) {
               const ii = (pg.imageinfo || [])[0]; if (!ii || !ii.thumburl) continue;
@@ -674,7 +674,13 @@ export default {
               if (out.length >= 8) break;
             }
           } catch (e) {}
-        }
+        };
+        // Schémas d’abord sur Wikimedia Commons ; sinon les photos habituelles
+        if (diag && cat !== "photo") { await commons(q2 + " diagram"); if (out.length < 4) await commons(q2 + " schematic"); }
+        if (out.length < 4) await ov(q2, diag && cat === "all" ? "illustration" : catP);
+        if (out.length < 4 && q2 !== qs) await ov(qs, catP);
+        if (out.length < 4 && catP && cat === "all") await ov(q2, "");
+        if (!out.length) await commons(q2);
         return J({images: out});
       }
       if (p === "/img/get") {
