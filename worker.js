@@ -52,6 +52,7 @@ const SQL = [
   "CREATE INDEX IF NOT EXISTS ix_notifs_u ON notifs (user_id)",
   "CREATE TABLE IF NOT EXISTS study (scope TEXT, doc_id INTEGER, kind TEXT, result TEXT, created INTEGER, PRIMARY KEY (scope, doc_id, kind))",
   "CREATE TABLE IF NOT EXISTS files (scope TEXT, doc_id INTEGER, seq INTEGER, total INTEGER, data TEXT, PRIMARY KEY (scope, doc_id, seq))",
+  "CREATE TABLE IF NOT EXISTS fb (uid TEXT PRIMARY KEY, user_id INTEGER)",
   "CREATE TABLE IF NOT EXISTS edocs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, title TEXT, html TEXT, doc_id INTEGER, updated INTEGER)"
 ];
 const GUIDE = `FONCTIONNALITÉS ACTUELLES DE FILEMIND AI :
@@ -109,6 +110,7 @@ function tg(env, ctx, text) {
   if (ctx && ctx.waitUntil) ctx.waitUntil(job);
 }
 async function notify(db, uid, kind, title, body) {
+  if (MAILENV && /sub|pay|order|abo/.test(kind)) { const to = await db.prepare("SELECT email FROM users WHERE id = ?").bind(uid).first(); if (to) await mail(MAILENV, to.email, title, body); }
   await qr(db, "INSERT INTO notifs (user_id, kind, title, body, created, read) VALUES (?,?,?,?,?,0)", uid, kind, title, body, Date.now());
 }
 async function notifyFounders(db, env, ctx, title, body) {
@@ -205,7 +207,7 @@ const STUDY = {
 let ready = false;
 async function init(db) {
   // Base déjà préparée : une seule requête au lieu d’une dizaine
-  try { if (await db.prepare("SELECT 1 FROM settings WHERE k = 'schema' AND v = '23'").first()) return; } catch (e) {}
+  try { if (await db.prepare("SELECT 1 FROM settings WHERE k = 'schema' AND v = '24'").first()) return; } catch (e) {}
   await db.batch(SQL.map(s => db.prepare(s)));
   for (const [t, c] of [["lib", "cat TEXT"], ["lib", "tags TEXT"], ["lib", "pages INTEGER"], ["lib", "secs INTEGER"], ["docs", "pages INTEGER"], ["docs", "secs INTEGER"], ["docs", "cat TEXT"], ["docs", "tags TEXT"], ["orders", "decided INTEGER"]]) { try { await db.prepare("ALTER TABLE " + t + " ADD COLUMN " + c).run(); } catch (e) {} }
   if (!(await q1(db, "SELECT COUNT(*) c FROM plans")).c) {
@@ -214,7 +216,7 @@ async function init(db) {
       ...["Airtel Money","Orange Money","M-Pesa (Vodacom)","Afrimoney"].map(n => db.prepare("INSERT INTO nets (name, number, holder, info, active) VALUES (?,?,?,?,1)").bind(n, "À renseigner", "À renseigner", "Envoyez le montant exact, puis saisissez la référence reçue par SMS."))
     ]);
   }
-  await db.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('schema', '23')").run();
+  await db.prepare("INSERT OR REPLACE INTO settings (k, v) VALUES ('schema', '24')").run();
 }
 async function today(db) {
   const r = await q1(db, "SELECT v FROM settings WHERE k = 'tz'");
@@ -239,8 +241,29 @@ async function session(db, uid) {
   await qr(db, "INSERT INTO sessions VALUES (?,?,?)", t, uid, Date.now());
   return t;
 }
+// Firebase : vérification des jetons et e-mails (Brevo)
+let MAILENV = null, JWKS = null, JWKS_AT = 0;
+const b64u = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+async function firebaseUser(token, env) {
+  try {
+    const [h, p, s] = String(token).split("."), dec = x => JSON.parse(new TextDecoder().decode(b64u(x))), head = dec(h), d = dec(p), pid = env.FIREBASE_PROJECT_ID || "file-mind-ai-2", now = Date.now() / 1000;
+    if (head.alg !== "RS256" || d.aud !== pid || d.iss !== "https://securetoken.google.com/" + pid || !(d.exp > now) || !(d.iat <= now + 60) || !d.sub || !d.email || d.email_verified !== true) return null;
+    if (!JWKS || Date.now() - JWKS_AT > 36e5) { JWKS = (await (await fetch("https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com")).json()).keys; JWKS_AT = Date.now(); }
+    const jwk = JWKS.find(k => k.kid === head.kid); if (!jwk) return null;
+    const key = await crypto.subtle.importKey("jwk", jwk, {name: "RSASSA-PKCS1-v1_5", hash: "SHA-256"}, false, ["verify"]);
+    return (await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64u(s), new TextEncoder().encode(h + "." + p))) ? {email: d.email.toLowerCase(), uid: d.sub} : null;
+  } catch (e) { return null; }
+}
+async function mail(env, to, subject, text) {
+  if (!env || !env.BREVO_KEY || !env.MAIL_FROM) return;
+  try {
+    const r = await fetch("https://api.brevo.com/v3/smtp/email", {method: "POST", headers: {"api-key": env.BREVO_KEY, "Content-Type": "application/json"}, body: JSON.stringify({sender: {email: env.MAIL_FROM, name: env.APP_NAME || "FileMind AI"}, to: [{email: to}], subject, textContent: text})});
+    if (!r.ok) console.log("mail", r.status);
+  } catch (e) { console.log("mail", String(e)); }
+}
 export default {
   async fetch(req, env, ctx) {
+    MAILENV = env;
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
     const p = new URL(req.url).pathname, db = env.DB, ai = withBackup(env.AI || env.IA, async (from, to) => {
       // Alerte Telegram : une fois par jour et par remplacement
@@ -256,6 +279,29 @@ export default {
       if (!ready) { await init(db); ready = true; }
       const b = await req.json().catch(() => ({}));
       if (p === "/config") { const a = await q1(db, "SELECT v FROM settings WHERE k = 'ads_cfg'"); let ads = {}; try { ads = JSON.parse((a || {}).v || "{}"); } catch (e) {} return J({ads: {enabled: false, provider: "admob", appId: ads.appId || "", units: ads.units || {}, ...ads, enabled: false}}); }
+      if (p === "/auth/firebase") {
+        const f = await firebaseUser(b.idToken, env);
+        if (!f) return J({error: "Connexion Google/Firebase refusée ou e-mail non vérifié"}, 401);
+        let u = await q1(db, "SELECT u.* FROM fb JOIN users u ON u.id = fb.user_id WHERE fb.uid = ?", f.uid);
+        if (!u) {
+          u = await q1(db, "SELECT * FROM users WHERE email = ?", f.email);
+          if (u) {
+            // Premier lien : l’ancien mot de passe (e-mail jamais vérifié) et ses sessions sont annulés
+            await qr(db, "DELETE FROM sessions WHERE user_id = ?", u.id);
+            await qr(db, "UPDATE users SET hash = ? WHERE id = ?", crypto.randomUUID(), u.id);
+          } else {
+            const n = (await q1(db, "SELECT COUNT(*) c FROM users")).c, fe = String(env.FOUNDER_EMAIL || "").trim().toLowerCase(), role = (fe ? f.email === fe : n === 0) ? "founder" : "user";
+            const r = await qr(db, "INSERT INTO users (email, hash, salt, role, created) VALUES (?,?,?,?,?)", f.email, crypto.randomUUID(), crypto.randomUUID(), role, Date.now());
+            u = {id: r.meta.last_row_id, email: f.email, role};
+            tg(env, ctx, "👤 Nouvelle inscription\n" + f.email + "\nTotal : " + (n + 1));
+            const job = mail(env, f.email, "Bienvenue sur FileMind AI", "Bonjour,\n\nVotre inscription est confirmée. Bienvenue sur FileMind AI !");
+            if (ctx && ctx.waitUntil) ctx.waitUntil(job);
+          }
+          await qr(db, "INSERT OR REPLACE INTO fb (uid, user_id) VALUES (?,?)", f.uid, u.id);
+        }
+        return J({token: await session(db, u.id), email: u.email, role: u.role});
+      }
+      if (p === "/register") return J({error: "Fermez puis rouvrez l’application pour créer votre compte"}, 410);
       if (p === "/register" || p === "/login") {
         const e = String(b.email || "").trim().toLowerCase(), pw = String(b.password || "");
         if (!/^\S+@\S+\.\S+$/.test(e) || pw.length < 8) return J({error: "E-mail invalide ou mot de passe trop court (8 caractères minimum)"}, 400);
