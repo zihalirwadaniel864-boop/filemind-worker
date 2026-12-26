@@ -383,7 +383,7 @@ export default {
         for (const h of hit) {
           const lib = h.scope === "lib", d = (lib ? lm : dm).get(h.doc_id);
           if (!d) continue;
-          const r = add(lib ? "lib" : "doc", d), s = st.filter(x => h.norm.includes(x)).length;
+          const r = add(lib ? "lib" : "doc", d), s = st.filter(x => h.norm.includes(stem(x))).length;
           r.score += s; r.hits.push({n: h.n, s, snip: snip(h, st)});
         }
         return J({results: [...res.values()].map(r => ({...r, hits: r.hits.sort((a, c) => c.s - a.s || a.n - c.n).slice(0, 3)})).sort((a, c) => c.score - a.score).slice(0, 20)});
@@ -434,11 +434,22 @@ export default {
         if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
         const nq = norm(q), words = [...new Set(nq.split(/[^a-z0-9]+/).filter(x => x.length > 2 && !STOP.has(x)))].slice(0, 8);
         const wantSrc = /source|reference|d.ou (vient|tires|tiens)|quelle? page|quels? (document|fichier)|justifie|cite[rz]? |where .*(from|find)|which (page|document)/.test(nq), wantLib = /biblioth|librar/.test(nq), overview = /resum|synthese|sommaire|plan du|de quoi (parle|traite)|vue d.ensemble/.test(nq);
+        if (wantSrc && nq.length < 70 && !/page\s*\d/.test(nq)) {
+          const r = await q1(db, "SELECT v FROM settings WHERE k = ?", "src:" + uid);
+          const text = r && r.v ? "Sources de ma réponse précédente :\n\n" + r.v : "Ma réponse précédente ne s’appuie sur aucune page identifiée de vos documents.";
+          await db.batch([db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "user", q, now), db.prepare("INSERT INTO chats (user_id, role, txt, created) VALUES (?,?,?,?)").bind(uid, "assistant", text, now + 1)]);
+          if (!b.stream) return J({text, refs: []});
+          return new Response("data: " + JSON.stringify({done: true, text, refs: []}) + "\n\n", {headers: {...H, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}});
+        }
         const NB = {un: 1, une: 1, premiere: 1, deux: 2, deuxieme: 2, trois: 3, troisieme: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10};
         const np = nq.replace(/page\s+(un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\b/, (x, w) => "page " + NB[w]).replace(/\b(premiere|deuxieme|troisieme) page/, (x, w) => "page " + NB[w]).replace(/\b(\d{1,4})\s*(?:e|eme|ere) page/, "page $1");
         const cur = /cette page/.test(nq) && b.ctx && +b.ctx.page;
         const pm = cur ? ["", cur] : np.match(/page\s*(?:numero|num|no|n)?[^a-z0-9]{0,3}(\d{1,4})/), last = /derniere page|last page/.test(nq);
-        const kw = words.map(x => "%" + x + "%"), mth = mathCheck(q);
+        const stem = x => x.length > 6 ? x.slice(0, 6) : x, kw = words.map(x => "%" + stem(x) + "%"), mth = mathCheck(q);
+        const EMPTY = new Set(["qui", "quel", "quelle", "quels", "est", "des", "les", "une", "personnage", "document", "cours", "notes"]);
+        const subj = words.filter(x => !EMPTY.has(x) && !GEN.has(x));
+        const mineAll = await qa(db, "SELECT id, name FROM docs WHERE user_id = ? AND status = 'ok' ORDER BY id DESC LIMIT 20", uid);
+        const only = mineAll.map(d => ({d, s: (toks => subj.filter(x => toks.some(k => k.length > 3 && (k.startsWith(x) || x.startsWith(k)))).length)(norm(d.name).split(/[^a-z0-9]+/))})).filter(x => x.s > 0).sort((a, b) => b.s - a.s)[0];
         // Page demandée : document nommé, sinon document ouvert, sinon dernier importé
         let target = null, wanted = 0, pageRow = null;
         if (pm || last) {
@@ -472,7 +483,7 @@ export default {
           memo("extra", 30000, async () => ((await q1(db, "SELECT v FROM settings WHERE k = 'guide_extra'")) || {v: ""}).v),
           q1(db, "SELECT (SELECT COUNT(*) FROM chats WHERE user_id = ?) a, (SELECT COUNT(*) FROM docs WHERE user_id = ?) b", uid, uid),
           qa(db, "SELECT role, txt FROM (SELECT id, role, txt FROM chats WHERE user_id = ? ORDER BY id DESC LIMIT 6) ORDER BY id", uid),
-          kw.length ? qa(db, "SELECT scope, doc_id, n, txt, norm FROM pages WHERE ((scope = 'doc' AND user_id = ?) OR scope = 'lib') AND (" + kw.map(() => "norm LIKE ?").join(" OR ") + ") LIMIT 150", uid, ...kw) : [],
+          kw.length ? qa(db, "SELECT scope, doc_id, n, txt, norm FROM pages WHERE " + (only ? "scope = 'doc' AND user_id = ? AND doc_id = " + (+only.d.id) : "((scope = 'doc' AND user_id = ?) OR scope = 'lib')") + " AND (" + kw.map(() => "norm LIKE ?").join(" OR ") + ") ORDER BY " + kw.map(() => "(norm LIKE ?)").join(" + ") + " DESC LIMIT 150", uid, ...kw, ...kw) : [],
           qa(db, "SELECT name, txt FROM docs WHERE user_id = ? AND status = 'ok' AND secs IS NULL AND NOT EXISTS (SELECT 1 FROM pages WHERE scope = 'doc' AND doc_id = docs.id) ORDER BY id DESC LIMIT 5", uid)
         ]);
         const dn = new Map(docs.map(d => [d.id, d])), ln = new Map(cat.map(d => [d.id, d]));
@@ -488,7 +499,7 @@ export default {
             return new Response("data: " + JSON.stringify({t: txt}) + "\n\ndata: " + JSON.stringify({done: true, text: txt, refs: []}) + "\n\n", {headers: {...H, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}});
           }
         }
-        const kwW = words.filter(x => !GEN.has(x)), scr = hits.map(h => ({h, s: (kwW.length ? kwW : words).filter(x => h.norm.includes(x)).length})), dsum = new Map();
+        const kwW = words.filter(x => !GEN.has(x)), scr = hits.map(h => ({h, s: (kwW.length ? kwW : words).filter(x => h.norm.includes(stem(x))).length})), dsum = new Map();
         for (const x of scr) { const k = x.h.scope + x.h.doc_id; dsum.set(k, (dsum.get(k) || 0) + x.s); }
         const dtop = Math.max(0, ...dsum.values()), smax = Math.max(0, ...scr.map(x => x.s)), smin = Math.min(2, smax);
         const sc = scr.filter(x => x.s >= smin && dsum.get(x.h.scope + x.h.doc_id) >= 0.5 * dtop).sort((a, b) => b.s - a.s).slice(0, tier.pages).map(x => x.h);
@@ -532,6 +543,9 @@ export default {
             }
             note = "\n\nVotre demande a été transmise au Fondateur.";
           }
+          const said = [...new Set(norm(raw).split(/[^a-z0-9]+/).filter(x => x.length > 5))];
+          const used = (pageRow ? [pageRow] : sc).map(h => ({h, s: said.filter(x => norm(h.txt).includes(x)).length})).filter(x => x.s >= Math.max(3, said.length * 0.2)).sort((a, b) => b.s - a.s).slice(0, 3);
+          await qr(db, "INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)", "src:" + uid, used.map(x => { const i = info(x.h); return "- " + i.name + " — " + i.unit + " " + x.h.n; }).join("\n"));
           const src = !wantSrc ? "" : [...cite].map(([k, v]) => { const ns = [...new Set(v.ns)].sort((a, b) => a - b); return k + " (" + v.unit + (ns.length > 1 ? "s " : " ") + ns.join(", ") + ")"; }).join("\n");
           const text = raw + note + (mth ? "\n\nCalcul exact vérifié : " + mth : "") + (src ? "\n\n— Sources consultées —\n" + src : "");
           await db.batch([
@@ -542,6 +556,7 @@ export default {
           const ids = !(wantLib || wantSrc) ? [] : [...new Set([...hits.filter(h => h.scope === "lib").map(h => h.doc_id), ...meta.map(x => x.d.id)])].slice(0, 5);
           return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"})), cites: wantSrc ? cl.slice(0, 8) : []};
         };
+        messages[0].content += "\n\nRÈGLE ABSOLUE : n’écris « selon votre document » que si la réponse figure mot pour mot dans les EXTRAITS. N’attribue jamais un nom, une date ou une définition à un document qui ne le contient pas. Si les extraits ne répondent pas, dis : « Je n’ai pas trouvé cette information dans vos documents. » N’invente jamais. Une connaissance générale doit être annoncée comme telle.";
         if (pageRow) messages[0].content += "\n\nLe texte COMPLET de la page demandée t’est fourni. Ne dis jamais que tu n’y as pas accès. Explique la page comme un excellent professeur : reprends chaque point dans l’ordre, même les petits détails, définis les termes difficiles, sans rien inventer.";
         const run = (model, stream) => ai.run(model, {messages, max_tokens: pageRow ? Math.max(tier.maxTok, 1800) : tier.maxTok, stream});
         if (b.stream === true) {
