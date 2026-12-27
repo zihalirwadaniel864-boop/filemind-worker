@@ -512,12 +512,17 @@ export default {
         if (pageRow) (target.scope === "lib" ? ln : dn).set(target.id, target);
         const info = h => { const m = h.scope === "lib" ? ln.get(h.doc_id) : dn.get(h.doc_id); return {lib: h.scope === "lib", name: m ? m.name : "?", unit: m && m.pages ? "page" : "section"}; };
         const seen = new Set(), ex = [], cite = new Map(), cl = [];
-        for (const h of pageRow ? [pageRow] : sc) {
+        // Meilleur passage de chaque page (et non son début), mots rares plus importants
+        const terms = [...new Set(words.filter(x => !["qui", "quel", "quelle", "est", "dans", "notes"].includes(x)).map(stem).concat(/\b5\b/.test(nq) ? ["cinq"] : []))];
+        const idf = Object.fromEntries(terms.map(x => [x, Math.log(1 + (hits.length + 1) / (1 + hits.filter(h => h.norm.includes(x)).length))]));
+        const best = h => { let top = {s: -1, t: ""}; for (let i = 0; i === 0 || i < h.txt.length - 400; i += 400) { const t = h.txt.slice(i, i + 1500), n = norm(t); let s = terms.reduce((a, x) => a + (n.includes(x) ? idf[x] : 0), 0); if (/defini/.test(nq) && /defini[^.]{0,80}litter|litter[^.]{0,80}defini/.test(n)) s += 4; if (s > top.s) top = {s, t}; } return top; };
+        const sel = pageRow ? [pageRow] : hits.length ? hits.map(h => ({...h, p: best(h)})).sort((a, b) => b.p.s - a.p.s).slice(0, Math.max(5, sc.length)) : sc;
+        for (const h of sel) {
           const k = h.scope + h.doc_id + "-" + h.n;
           if (seen.has(k)) continue;
           seen.add(k);
           const i = info(h); cl.push({scope: h.scope, id: h.doc_id, n: h.n, name: i.name, unit: i.unit});
-          ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + h.txt.slice(0, pageRow ? 6000 : 1500));
+          ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + (pageRow ? h.txt.slice(0, 6000) : h.p ? h.p.t : h.txt.slice(0, 1500)));
           const ck = (i.lib ? "Bibliothèque · " : "Document · ") + i.name;
           if (!cite.has(ck)) cite.set(ck, {unit: i.unit, ns: []});
           cite.get(ck).ns.push(h.n);
@@ -544,7 +549,7 @@ export default {
             note = "\n\nVotre demande a été transmise au Fondateur.";
           }
           const said = [...new Set(norm(raw).split(/[^a-z0-9]+/).filter(x => x.length > 5))];
-          const used = (pageRow ? [pageRow] : sc).map(h => ({h, s: said.filter(x => norm(h.txt).includes(x)).length})).filter(x => x.s >= Math.max(3, said.length * 0.2)).sort((a, b) => b.s - a.s).slice(0, 3);
+          const used = sel.map(h => ({h, s: said.filter(x => norm(h.txt).includes(x)).length})).filter(x => x.s >= Math.max(3, said.length * 0.2)).sort((a, b) => b.s - a.s).slice(0, 3);
           await qr(db, "INSERT OR REPLACE INTO settings (k, v) VALUES (?, ?)", "src:" + uid, used.map(x => { const i = info(x.h); return "- " + i.name + " — " + i.unit + " " + x.h.n; }).join("\n"));
           const src = !wantSrc ? "" : [...cite].map(([k, v]) => { const ns = [...new Set(v.ns)].sort((a, b) => a - b); return k + " (" + v.unit + (ns.length > 1 ? "s " : " ") + ns.join(", ") + ")"; }).join("\n");
           const text = raw + note + (mth ? "\n\nCalcul exact vérifié : " + mth : "") + (src ? "\n\n— Sources consultées —\n" + src : "");
