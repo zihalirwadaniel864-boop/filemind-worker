@@ -201,7 +201,7 @@ const STUDY = {
   keypoints: [0, "Liste les 12 points les plus importants à retenir. Une phrase par point, avec la page entre parenthèses."],
   plan: [0, "Propose un plan de révision en 5 jours pour ce document : pour chaque jour, les parties à revoir (avec les pages), un objectif et un auto-test."],
   cards: [1, "Crée 10 fiches de révision. Réponds UNIQUEMENT avec un JSON valide de la forme {\"cards\":[{\"q\":\"question\",\"a\":\"réponse courte\",\"p\":12}]} où p est le numéro de page ou de section (0 si inconnu)."],
-  quiz: [1, "Crée un quiz de 6 questions à choix multiples, avec 4 propositions chacune. Réponds UNIQUEMENT avec un JSON valide de la forme {\"quiz\":[{\"q\":\"question\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explain\":\"explication courte\",\"p\":12}]} où answer est l’indice (0 à 3) de la bonne réponse."],
+  quiz: [1, "INTERDIT d’utiliser tes connaissances générales : chaque question et chaque réponse doivent venir des extraits. Pour chaque question ajoute \"quote\" : la phrase des extraits, recopiée mot pour mot, qui donne la réponse. Ne pose aucune question sur le numéro des pages. Crée un quiz de 8 questions à choix multiples, avec 4 propositions chacune. Réponds UNIQUEMENT avec un JSON valide de la forme {\"quiz\":[{\"q\":\"question\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"answer\":0,\"explain\":\"explication courte\",\"quote\":\"phrase exacte des extraits\",\"p\":12}]} où answer est l’indice (0 à 3) de la bonne réponse."],
   glossary: [1, "Crée un glossaire de 12 termes importants. Réponds UNIQUEMENT avec un JSON valide de la forme {\"terms\":[{\"t\":\"terme\",\"d\":\"définition courte\"}]}."]
 };
 let ready = false;
@@ -417,7 +417,12 @@ export default {
       }
       if (p === "/notifs") return J({notifs: await qa(db, "SELECT id, kind, title, body, created, read FROM notifs WHERE user_id = ? ORDER BY id DESC LIMIT 30", uid), unread: (await q1(db, "SELECT COUNT(*) c FROM notifs WHERE user_id = ? AND read = 0", uid)).c});
       if (p === "/notifs/read") { await qr(db, "UPDATE notifs SET read = 1 WHERE user_id = ?", uid); return J({ok: 1}); }
-      if (p === "/chat/history") return J({chat: await qa(db, "SELECT role, txt FROM (SELECT id, role, txt FROM chats WHERE user_id = ? ORDER BY id DESC LIMIT 50) ORDER BY id", uid)});
+      if (p === "/chat/history") return J({chat: await qa(db, "SELECT id, role, txt FROM (SELECT id, role, txt FROM chats WHERE user_id = ? ORDER BY id DESC LIMIT 50) ORDER BY id", uid)});
+      if (p === "/chat/del") {
+        const m = await q1(db, "SELECT id FROM chats WHERE id = ? AND user_id = ? AND role = 'user'", +b.id, uid);
+        if (m) { const nx = await q1(db, "SELECT id, role FROM chats WHERE user_id = ? AND id > ? ORDER BY id LIMIT 1", uid, m.id); await qr(db, "DELETE FROM chats WHERE id = ? AND user_id = ?", m.id, uid); if (nx && nx.role === "assistant") await qr(db, "DELETE FROM chats WHERE id = ? AND user_id = ?", nx.id, uid); }
+        return J({ok: 1});
+      }
       if (p === "/chat/clear") { await qr(db, "DELETE FROM chats WHERE user_id = ?", uid); return J({ok: 1}); }
       if (p === "/chat") {
         if (!ai) return J({error: "Liaison IA introuvable"}, 500);
@@ -616,14 +621,14 @@ export default {
         if (!spec) return J({error: "Outil inconnu"}, 400);
         const meta = scope === "lib" ? await q1(db, "SELECT id, name, pages, secs, txt FROM lib WHERE id = ?", id) : await q1(db, "SELECT id, name, pages, secs, txt FROM docs WHERE id = ? AND user_id = ?", id, uid);
         if (!meta) return J({error: "Document introuvable"}, 404);
-        if (!b.refresh) { const c = await q1(db, "SELECT result FROM study WHERE scope = ? AND doc_id = ? AND kind = ?", scope, id, kind); if (c) return J({kind, name: meta.name, result: c.result, cached: 1}); }
+        if (!b.refresh) { const c = await q1(db, "SELECT result FROM study WHERE scope = ? AND doc_id = ? AND kind = ?", scope, id, kind); if (c && (kind !== "quiz" || c.result.includes('"v":2'))) return J({kind, name: meta.name, result: c.result, cached: 1}); }
         const {p: pl} = await planOf(db, uid), u = await usedOf(db, uid), tier = TIERS[pl.id] || TIERS.free;
         if (pl.tokens && u.tokens >= pl.tokens) return J({error: "Quota quotidien de tokens atteint. Passez à un abonnement supérieur."}, 429);
         const ns = (await qa(db, "SELECT n FROM pages WHERE scope = ? AND doc_id = ? ORDER BY n", scope, id)).map(r => r.n);
         let body = "";
         if (ns.length) {
-          const k = Math.min(14, ns.length), sel = [...new Set(Array.from({length: k}, (_, i) => ns[Math.floor(i * ns.length / k)]))];
-          const rows = await qa(db, "SELECT n, SUBSTR(txt, 1, 900) t FROM pages WHERE scope = ? AND doc_id = ? AND n IN (" + sel.join(",") + ") ORDER BY n", scope, id);
+          const k = Math.min(14, ns.length), sel = [...new Set(Array.from({length: k}, (_, i) => ns[Math.floor((i + (kind === "quiz" ? Math.random() : 0)) * ns.length / k)]))];
+          const rows = await qa(db, "SELECT n, SUBSTR(txt, 1, 1500) t FROM pages WHERE scope = ? AND doc_id = ? AND n IN (" + sel.join(",") + ") ORDER BY n", scope, id);
           body = rows.map(r => "[" + (meta.pages ? "page " : "section ") + r.n + "] " + r.t).join("\n\n");
         } else body = String(meta.txt || "").slice(0, 8000);
         if (!body.trim()) return J({error: "Ce document n’a pas de texte lisible. Supprimez-le puis importez-le de nouveau."}, 400);
@@ -638,6 +643,18 @@ export default {
           try { ok = JSON.stringify(JSON.parse(m ? m[0] : "")); } catch (e) {}
           if (!ok) return J({error: "L’IA n’a pas produit un résultat exploitable. Réessayez."}, 502);
           res = ok;
+        }
+        if (kind === "quiz") {
+          let qz = []; try { qz = JSON.parse(res).quiz || []; } catch (e) {}
+          const flat = x => norm(String(x)).replace(/[^a-z0-9]+/g, " ").trim(), doc = " " + flat(body) + " ";
+          const proven = x => { const w = flat(x.quote || "").split(" "); if (w.length < 3) return false; const n = Math.min(5, w.length); for (let i = 0; i + n <= w.length; i++) if (doc.includes(" " + w.slice(i, i + n).join(" ") + " ")) return true; return false; };
+          qz = qz.filter(x => Array.isArray(x.options) && x.options[x.answer] !== undefined && proven(x)).slice(0, 6).map(x => {
+            const o = x.options.map((t, i) => ({t, ok: i === +x.answer}));
+            for (let i = o.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [o[i], o[k]] = [o[k], o[i]]; }
+            return {...x, options: o.map(y => y.t), answer: o.findIndex(y => y.ok)};
+          });
+          if (!qz.length) return J({error: "Je n’ai pas pu créer un quiz vérifié à partir de ce document. Réessayez."}, 502);
+          res = JSON.stringify({v: 2, quiz: qz});
         }
         await qr(db, "INSERT OR REPLACE INTO study (scope, doc_id, kind, result, created) VALUES (?,?,?,?,?)", scope, id, kind, res, Date.now());
         await bump(db, uid, 0, Math.ceil((body.length + res.length) / 4));
