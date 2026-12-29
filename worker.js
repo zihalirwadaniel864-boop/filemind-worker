@@ -512,17 +512,26 @@ export default {
         if (pageRow) (target.scope === "lib" ? ln : dn).set(target.id, target);
         const info = h => { const m = h.scope === "lib" ? ln.get(h.doc_id) : dn.get(h.doc_id); return {lib: h.scope === "lib", name: m ? m.name : "?", unit: m && m.pages ? "page" : "section"}; };
         const seen = new Set(), ex = [], cite = new Map(), cl = [];
+        let messages_more = false;
         // Meilleur passage de chaque page (et non son début), mots rares plus importants
         const terms = [...new Set(words.filter(x => !["qui", "quel", "quelle", "est", "dans", "notes"].includes(x)).map(stem).concat(/\b5\b/.test(nq) ? ["cinq"] : []))];
         const idf = Object.fromEntries(terms.map(x => [x, Math.log(1 + (hits.length + 1) / (1 + hits.filter(h => h.norm.includes(x)).length))]));
         const best = h => { let top = {s: -1, t: ""}; for (let i = 0; i === 0 || i < h.txt.length - 400; i += 400) { const t = h.txt.slice(i, i + 1500), n = norm(t); let s = terms.reduce((a, x) => a + (n.includes(x) ? idf[x] : 0), 0); if (/defini/.test(nq) && /defini[^.]{0,80}litter|litter[^.]{0,80}defini/.test(n)) s += 4; if (s > top.s) top = {s, t}; } return top; };
-        const sel = pageRow ? [pageRow] : hits.length ? hits.map(h => ({...h, p: best(h)})).sort((a, b) => b.p.s - a.p.s).slice(0, Math.max(5, sc.length)) : sc;
+        let sel = pageRow ? [pageRow] : hits.length ? hits.map(h => ({...h, p: best(h)})).sort((a, b) => b.p.s - a.p.s).slice(0, Math.max(5, sc.length)) : sc;
+        // Lire en entier les meilleures pages et les deux suivantes (une liste continue souvent)
+        if (!pageRow && sel.length && sel[0].p) {
+          const full = new Map();
+          for (const a of sel.slice(0, 2)) for (const r of await qa(db, "SELECT scope, doc_id, n, txt FROM pages WHERE scope = ? AND doc_id = ? AND n BETWEEN ? AND ? ORDER BY n", a.scope, a.doc_id, a.n, a.n + 2)) full.set(r.scope + r.doc_id + ":" + r.n, {...r, full: true});
+          let size = 0; const keep = [...full.values()].filter(r => (size += Math.min(r.txt.length, 4000)) <= 20000);
+          sel = [...keep, ...sel.filter(h => !full.has(h.scope + h.doc_id + ":" + h.n)).slice(0, 3)];
+          messages_more = true;
+        }
         for (const h of sel) {
           const k = h.scope + h.doc_id + "-" + h.n;
           if (seen.has(k)) continue;
           seen.add(k);
           const i = info(h); cl.push({scope: h.scope, id: h.doc_id, n: h.n, name: i.name, unit: i.unit});
-          ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + (pageRow ? h.txt.slice(0, 6000) : h.p ? h.p.t : h.txt.slice(0, 1500)));
+          ex.push("### [" + (i.lib ? "Bibliothèque FileMind" : "Document de l’utilisateur") + "] " + i.name + " — " + i.unit + " " + h.n + "\n" + (pageRow ? h.txt.slice(0, 6000) : h.full ? h.txt.slice(0, 4000) : h.p ? h.p.t : h.txt.slice(0, 1500)));
           const ck = (i.lib ? "Bibliothèque · " : "Document · ") + i.name;
           if (!cite.has(ck)) cite.set(ck, {unit: i.unit, ns: []});
           cite.get(ck).ns.push(h.n);
@@ -562,8 +571,9 @@ export default {
           return {text, refs: ids.map(id => ({id, name: (ln.get(id) || {}).name || "?"})), cites: wantSrc ? cl.slice(0, 8) : []};
         };
         messages[0].content += "\n\nRÈGLE ABSOLUE : n’écris « selon votre document » que si la réponse figure mot pour mot dans les EXTRAITS. N’attribue jamais un nom, une date ou une définition à un document qui ne le contient pas. Si les extraits ne répondent pas, dis : « Je n’ai pas trouvé cette information dans vos documents. » N’invente jamais. Une connaissance générale doit être annoncée comme telle.";
+        if (messages_more) messages[0].content += "\n\nLis TOUS les extraits jusqu’au bout. Quand on demande une liste (définitions, causes, étapes…), donne TOUS ses éléments dans l’ordre, même s’ils continuent sur la page suivante, et précise de quoi parle exactement la liste.";
         if (pageRow) messages[0].content += "\n\nLe texte COMPLET de la page demandée t’est fourni. Ne dis jamais que tu n’y as pas accès. Explique la page comme un excellent professeur : reprends chaque point dans l’ordre, même les petits détails, définis les termes difficiles, sans rien inventer.";
-        const run = (model, stream) => ai.run(model, {messages, max_tokens: pageRow ? Math.max(tier.maxTok, 1800) : tier.maxTok, stream});
+        const run = (model, stream) => ai.run(model, {messages, max_tokens: pageRow || messages_more ? Math.max(tier.maxTok, 1800) : tier.maxTok, stream});
         if (b.stream === true) {
           let st;
           try { st = await run(tier.model, true); } catch (e) { st = await run(M1, true); }
