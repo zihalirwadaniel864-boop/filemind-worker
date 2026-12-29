@@ -263,6 +263,11 @@ async function mail(env, to, subject, text) {
 }
 export default {
   async fetch(req, env, ctx) {
+    const job = this.handle(req, env, ctx);
+    if (ctx && ctx.waitUntil) ctx.waitUntil(job.catch(() => {}));
+    return job;
+  },
+  async handle(req, env, ctx) {
     MAILENV = env;
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
     const p = new URL(req.url).pathname, db = env.DB, ai = withBackup(env.AI || env.IA, async (from, to) => {
@@ -633,6 +638,19 @@ export default {
         } else body = String(meta.txt || "").slice(0, 8000);
         if (!body.trim()) return J({error: "Ce document n’a pas de texte lisible. Supprimez-le puis importez-le de nouveau."}, 400);
         const messages = [{role: "system", content: "Tu es un tuteur pédagogue. Tu travailles uniquement à partir des extraits fournis, répartis sur tout le document « " + meta.name + " » (" + (meta.pages ? meta.pages + " pages" : "document non paginé") + "). N’invente rien. Réponds en français. " + spec[1]}, {role: "user", content: body}];
+        if (b.stream && !spec[0]) {
+          const s = await ai.run(tier.model, {messages, max_tokens: 1400, stream: true});
+          if (s && s.tee) {
+            const [toUser, toSave] = s.tee();
+            ctx.waitUntil((async () => {
+              const rd = toSave.getReader(), dec = new TextDecoder(); let buf = "", acc = "", end = false;
+              for (;;) { const {value, done} = await rd.read(); if (done) break; buf += dec.decode(value, {stream: true}); const ls = buf.split("\n"); buf = ls.pop();
+                for (const l of ls) { if (!l.startsWith("data:")) continue; if (l.includes("[DONE]")) { end = true; continue; } try { const j = JSON.parse(l.slice(5)); acc += j.response || j.choices?.[0]?.delta?.content || ""; } catch (e) {} } }
+              if (end && acc.trim()) { await qr(db, "INSERT OR REPLACE INTO study (scope, doc_id, kind, result, created) VALUES (?,?,?,?,?)", scope, id, kind, acc.trim(), Date.now()); await bump(db, uid, 0, Math.ceil((body.length + acc.length) / 4)); }
+            })().catch(() => {}));
+            return new Response(toUser, {headers: {...H, "Content-Type": "text/event-stream", "Cache-Control": "no-cache"}});
+          }
+        }
         let out;
         try { out = await ai.run(tier.model, {messages, max_tokens: 1400}); } catch (e) { out = await ai.run(M1, {messages, max_tokens: 1400}); }
         let res = String(out.response || out.choices?.[0]?.message?.content || "").trim();
@@ -906,6 +924,12 @@ export default {
           } catch (e) {}
         }
         const r = await qr(db, "INSERT INTO lib (name, descr, txt, size, created, cat, tags, pages, secs) VALUES (?,?,?,?,?,?,?,?,?)", name, descr, txt, +b.size || 0, Date.now(), cat, tags, Math.min(+b.pages || 0, 5000) || null, Math.min(+b.secs || 0, 5000) || null);
+        const title = "Nouveau document : " + name, note = (descr || "Disponible dans la bibliothèque FileMind AI.");
+        await qr(db, "INSERT INTO notifs (user_id, kind, title, body, created, read) SELECT id, 'admin', ?, ?, ?, 0 FROM users WHERE id <> ?", title, note, Date.now(), uid);
+        if (env.BREVO_KEY && env.MAIL_FROM) {
+          const to = (await qa(db, "SELECT email FROM users WHERE id <> ? ORDER BY id DESC LIMIT 290", uid)).map(u => ({to: [{email: u.email}]}));
+          if (to.length) ctx.waitUntil(fetch("https://api.brevo.com/v3/smtp/email", {method: "POST", headers: {"api-key": env.BREVO_KEY, "Content-Type": "application/json"}, body: JSON.stringify({sender: {email: env.MAIL_FROM, name: env.APP_NAME || "FileMind AI"}, subject: title, textContent: name + "\n\n" + note, messageVersions: to})}).then(x => { if (!x.ok) tg(env, ctx, "⚠️ E-mail bibliothèque refusé par Brevo (" + x.status + ")"); }).catch(() => {}));
+        }
         return J({ok: 1, id: r.meta.last_row_id, cat, tags});
       }
       if (p === "/admin/lib/pages") {
