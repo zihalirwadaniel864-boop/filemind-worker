@@ -270,6 +270,10 @@ export default {
   async handle(req, env, ctx) {
     MAILENV = env;
     if (req.method === "OPTIONS") return new Response(null, {headers: H});
+    const u0 = new URL(req.url);
+    if (req.method === "GET" && u0.pathname === "/sitemap.xml") {
+      return new Response('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>' + u0.origin + '/</loc></url></urlset>', {headers: {"Content-Type": "application/xml; charset=utf-8"}});
+    }
     const p = new URL(req.url).pathname, db = env.DB, ai = withBackup(env.AI || env.IA, async (from, to) => {
       // Alerte Telegram : une fois par jour et par remplacement
       try {
